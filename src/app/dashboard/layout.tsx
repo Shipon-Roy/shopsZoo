@@ -1,0 +1,104 @@
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { Suspense, type ReactNode } from "react";
+
+import { SignOutButton } from "@/components/dashboard/sign-out-button";
+import { SidebarNav } from "@/components/dashboard/sidebar-nav";
+import { APP_NAME } from "@/config/constants";
+import { loadAuthContext } from "@/lib/auth/guards";
+import type { UserRole } from "@/lib/auth/types";
+import { modulesAccessibleBy, type PermissionModule } from "@/lib/permissions";
+import { Badge } from "@/components/ui/badge";
+
+const ROLE_LABEL: Record<UserRole, string> = {
+  super_admin: "Super Admin",
+  moderator: "Moderator",
+  customer: "Customer",
+};
+
+export default function DashboardLayout({ children }: { children: ReactNode }) {
+  // The session read happens at request time, so it must sit behind a
+  // <Suspense> boundary (Cache Components). The shell streams in once the
+  // session resolves; unauthorized visitors are redirected from inside it.
+  return (
+    <Suspense fallback={<DashboardLoading />}>
+      <DashboardShell>{children}</DashboardShell>
+    </Suspense>
+  );
+}
+
+function DashboardLoading() {
+  return (
+    <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">
+      Loading dashboard…
+    </div>
+  );
+}
+
+async function DashboardShell({ children }: { children: ReactNode }) {
+  let user: Awaited<ReturnType<typeof loadAuthContext>> = null;
+
+  try {
+    user = await loadAuthContext();
+  } catch {
+    // Blocked account — treat as signed out and send back to the login page.
+    user = null;
+  }
+
+  if (!user) redirect("/login");
+  // The dashboard is a staff area; customers return to the storefront.
+  if (user.role === "customer") redirect("/");
+
+  const modules: PermissionModule[] = modulesAccessibleBy(user.role, user.permissions);
+
+  return (
+    <div className="flex min-h-screen flex-col md:flex-row">
+      {/* Desktop sidebar */}
+      <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col border-r bg-background md:flex">
+        <div className="flex items-center gap-2 border-b px-4 py-4">
+          <span className="flex size-7 items-center justify-center rounded-md bg-primary text-xs font-black text-primary-foreground">
+            SZ
+          </span>
+          <span className="text-sm font-semibold tracking-tight">{APP_NAME}</span>
+        </div>
+
+        <div className="flex-1 overflow-y-auto py-3">
+          <SidebarNav modules={modules} />
+        </div>
+
+        <div className="border-t px-3 py-3">
+          <div className="mb-2 px-2">
+            <p className="truncate text-sm font-medium">{user.name}</p>
+            <p className="truncate text-xs text-muted-foreground">{user.email}</p>
+          </div>
+          <SignOutButton />
+        </div>
+      </aside>
+
+      {/* Mobile header */}
+      <div className="sticky top-0 z-30 border-b bg-background/95 backdrop-blur md:hidden">
+        <div className="flex items-center justify-between px-3 py-2.5">
+          <Link href="/" className="flex items-center gap-2 text-sm font-semibold">
+            <span className="flex size-6 items-center justify-center rounded-md bg-primary text-[10px] font-black text-primary-foreground">
+              SZ
+            </span>
+            {APP_NAME} Admin
+          </Link>
+          <SignOutButton />
+        </div>
+        <div className="border-t">
+          <SidebarNav modules={modules} variant="horizontal" />
+        </div>
+      </div>
+
+      <main className="min-w-0 flex-1">
+        <div className="border-b bg-muted/30 px-4 py-2.5 md:hidden">
+          <Badge variant="secondary" className="text-[10px]">
+            {ROLE_LABEL[user.role]}
+          </Badge>
+        </div>
+        <div className="p-4 md:p-6">{children}</div>
+      </main>
+    </div>
+  );
+}

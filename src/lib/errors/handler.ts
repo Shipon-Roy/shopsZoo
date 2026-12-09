@@ -23,6 +23,11 @@ type RouteHandler<Ctx = unknown> = (req: NextRequest, ctx: Ctx) => Promise<Respo
  */
 export function withApiHandler<Ctx = unknown>(handler: RouteHandler<Ctx>): RouteHandler<Ctx> {
   return async (req, ctx) => {
+    // Accessing `req.url` is a documented request-time API: it terminates any
+    // build-time prerender attempt for this route, so API handlers always run
+    // against a live request (and we reuse the parsed path for error logging).
+    const path = new URL(req.url).pathname;
+
     try {
       return await handler(req, ctx);
     } catch (err) {
@@ -31,7 +36,7 @@ export function withApiHandler<Ctx = unknown>(handler: RouteHandler<Ctx>): Route
       if (!normalized.expected) {
         // Log full context server-side; clients only see the generic message.
         console.error(
-          `[api] Unhandled error in ${req.method} ${req.nextUrl.pathname}:`,
+          `[api] Unhandled error in ${req.method} ${path}:`,
           err instanceof Error ? `${err.name}: ${err.message}\n${err.stack ?? ""}` : err,
         );
       }

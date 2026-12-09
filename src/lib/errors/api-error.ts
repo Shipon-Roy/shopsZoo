@@ -106,6 +106,18 @@ export function normalizeError(err: unknown): NormalizedError {
     };
   }
 
+  // `req.json()` on a malformed body — a client mistake, not a server bug.
+  if (err instanceof SyntaxError && /json/i.test(err.message)) {
+    return {
+      status: 400,
+      body: {
+        code: API_ERROR_CODES.VALIDATION_ERROR,
+        message: "Request body is not valid JSON",
+      },
+      expected: true,
+    };
+  }
+
   if (err instanceof Error && err.name === "DatabaseUnavailableError") {
     return {
       status: 503,
