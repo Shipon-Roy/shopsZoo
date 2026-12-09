@@ -31,7 +31,10 @@ cp .env.example .env.local
 # 3. Seed roles, permission catalog and the Super Admin account
 npm run seed:admin
 
-# 4. Run the dev server
+# 4. Seed the demo catalogue (categories, brands, 26 products, images)
+npm run seed:catalog
+
+# 5. Run the dev server
 npm run dev
 ```
 
@@ -67,6 +70,7 @@ All secrets live in `.env.local` (git-ignored). `.env.example` documents the key
 | `npm test` | Run the Vitest suite once (unit + integration) |
 | `npm run test:watch` | Vitest in watch mode |
 | `npm run seed:admin` | Idempotently seed roles, permission catalog and the Super Admin |
+| `npm run seed:catalog` | Idempotently seed categories, brands, products and generated images |
 
 ## Project Structure
 
@@ -74,24 +78,29 @@ All secrets live in `.env.local` (git-ignored). `.env.example` documents the key
 src/
 ├── app/
 │   ├── (auth)/           # Login / register pages          [Phase 2 ✅]
-│   ├── (store)/          # Customer storefront             [Phase 3]
+│   ├── (store)/          # Storefront shell, home, listing, PDP, collections [Phase 3 ✅]
 │   ├── dashboard/        # Admin shell + overview          [Phase 2 ✅, modules in Phase 4]
 │   └── api/              # Route Handlers (thin; logic lives in services)
-├── components/           # ui / auth / dashboard / shared components
+│       ├── products/     # Public catalogue + product detail
+│       ├── categories/   # Public category list
+│       ├── brands/       # Public brand list
+│       └── images/       # Immutable product image binaries
+├── components/           # ui / auth / dashboard / store components
 ├── lib/
 │   ├── db/               # Cached Mongoose connection
 │   ├── errors/           # ApiError + centralized route handler wrapper
 │   ├── auth/             # Auth.js config, session, server-side guards
+│   ├── catalog/          # Pure product filter/sort builders
 │   ├── permissions/      # RBAC contract + assignability catalog
 │   ├── validations/      # Shared Zod schemas
-│   └── utils/            # cn, api-response, pagination, rate-limit
-├── models/               # Mongoose schemas (User, Role, Permission, ActivityLog)
+│   └── utils/            # cn, api-response, pagination, rate-limit, slug, format, query
+├── models/               # User, Role, Permission, ActivityLog, Category, Brand, Product, ProductImage
 ├── services/             # Business logic used by route handlers
 ├── hooks/                # Client hooks
 ├── types/                # Shared TypeScript types (incl. next-auth augmentation)
 ├── config/               # Validated environment + constants
-└── test/                 # Test setup + integration suite
-scripts/                  # seed-super-admin, load-env
+└── test/                 # Test setup + integration suites
+scripts/                  # seed-super-admin, seed-catalog, load-env, PNG generator
 ```
 
 ### Backend conventions
@@ -100,6 +109,25 @@ scripts/                  # seed-super-admin, load-env
 - **Errors** — throw `ApiError` subclasses from services; `withApiHandler()` maps them to HTTP responses and never leaks internals.
 - **Response envelope** — `{ success: true, data, meta? }` or `{ success: false, error: { code, message, details? } }`.
 - **Never trust the client** — prices, totals, permissions and stock are always computed/verified on the server.
+
+## Storefront (Phase 3)
+
+- **Routes** — `/` (hero + featured/category/new-arrival rails), `/products` (filters, sort, pagination), `/products/[slug]` (gallery, JSON-LD `Product` schema, breadcrumbs, related items), `/categories/[slug]` and `/brands/[slug]` (scoped listings). A hand-edited query string falls back to defaults — it never 500s; API routes answer `400` with the Zod issues instead.
+- **Read model** — `src/services/products.service.ts` returns plain serialisable DTOs; categories, brands and image metadata are hydrated in exactly three queries (no N+1), and image binaries never enter a listing payload.
+- **Visibility** — only `status: "published"` products reach the storefront; drafts/archived items are invisible everywhere (listing, search, detail, rails).
+- **Images** — stored as real PNG/JPEG binaries in the `product_images` collection (`data` is `select: false`), served by `GET /api/images/[id]/[imageId]` with a one-year immutable cache and an SVG sandbox CSP. No Cloudinary, by design.
+- **Build without a database** — every storefront page is a Partial Prerender: the static shell builds with no DB access, and database reads run at request time behind `<Suspense>` (via `connection()` / awaited `params`/`searchParams`).
+- **Seed** — `npm run seed:catalog` creates 8 categories, 6 brands, 26 products (25 published + 1 hidden draft) and 52 placeholder images generated locally as real PNGs (`scripts/lib/png.ts`, dependency-free). Idempotent: re-running updates in place and never duplicates images.
+
+### API surface
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/products` | Search/filter/sort/paginate published products (`q`, `category`, `brand`, `minPrice`, `maxPrice`, `minRating`, `inStock`, `featured`, `sort`, `page`, `limit`) |
+| `GET /api/products/[slug]` | Product detail (published only) |
+| `GET /api/categories` | Active categories with published-product counts |
+| `GET /api/brands` | Active brands with published-product counts |
+| `GET /api/images/[id]/[imageId]` | Immutable product image binary |
 
 ## Authentication & RBAC
 
@@ -118,10 +146,11 @@ scripts/                  # seed-super-admin, load-env
 
 | Layer | Location | Needs |
 |---|---|---|
-| Unit (55) | `src/lib/**`, `src/config/**` | nothing — pure functions |
+| Unit (104) | `src/lib/**`, `src/config/**` | nothing — pure functions |
 | Integration (21) | `src/test/integration.test.ts` | a MongoDB (see below) |
+| Integration (27) | `src/test/catalog.integration.test.ts` | a MongoDB (see below) |
 
-The integration suite covers registration, password hashing, authentication, blocking, moderator CRUD, permission assignment and activity logging against a real database.
+The Phase 2 suite covers registration, password hashing, authentication, blocking, moderator CRUD, permission assignment and activity logging; the Phase 3 suite covers catalogue visibility (drafts/archived), filters, sorts, pagination, relation hydration and taxonomy counts — both against a real database. The suites wipe only their own collections and can run in any order.
 
 MongoDB for integration tests, in order of preference:
 
@@ -135,7 +164,7 @@ MongoDB for integration tests, in order of preference:
 |---|---|---|
 | 1 | Foundation (config, DB, errors, utilities, health check) | ✅ |
 | 2 | Authentication & RBAC (login/register, guards, moderators, audit log) | ✅ |
-| 3 | Storefront (home, listing, search, filters, details) | ⬜ |
+| 3 | Storefront (home, listing, search, filters, details) | ✅ |
 | 4 | Product / category / brand management | ⬜ |
 | 5 | Cart, wishlist, checkout, COD orders | ⬜ |
 | 6 | Courier integration (adapter pattern) | ⬜ |

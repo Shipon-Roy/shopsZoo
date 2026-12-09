@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 
@@ -23,6 +23,10 @@ import {
   listModerators,
   setModeratorPermissions,
 } from "@/services/moderators.service";
+
+// Integration tests run against a real database that may be remote (Atlas);
+// the 5s/10s vitest defaults are tuned for a local in-memory server.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
 
 /**
  * Integration tests against a real (in-memory) MongoDB instance.

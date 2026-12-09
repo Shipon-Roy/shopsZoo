@@ -1,0 +1,295 @@
+import { connectDB } from "@/lib/db";
+import { buildProductFilter, buildProductSort } from "@/lib/catalog/filter";
+import { buildPaginationMeta } from "@/lib/utils/pagination";
+import type { PaginationMeta } from "@/types/api";
+import { Brand } from "@/models/Brand";
+import { Category } from "@/models/Category";
+import { Product, type ProductSchemaType } from "@/models/Product";
+import { ProductImage } from "@/models/ProductImage";
+import type { ListProductsQuery } from "@/lib/validations/catalog.schema";
+
+/**
+ * Storefront read model for products.
+ *
+ * Every function here returns plain, serialisable DTOs (string ids, no
+ * ObjectIds or Buffers) so the same result can be rendered by server
+ * components, returned from API routes, and cached/serialised by React.
+ *
+ * Images are fetched as metadata only — the binary lives behind
+ * `GET /api/images/[id]/[imageId]` and is never inlined here.
+ */
+
+export interface RelationRef {
+  id: string;
+  name: string;
+  slug: string;
+}
+
+export interface ProductImageDTO {
+  id: string;
+  /** Public URL served by the image route. */
+  url: string;
+  alt: string;
+  width: number;
+  height: number;
+}
+
+export interface ProductSummary {
+  id: string;
+  name: string;
+  slug: string;
+  price: number;
+  compareAtPrice?: number;
+  stock: number;
+  isFeatured: boolean;
+  rating: { average: number; count: number };
+  soldCount: number;
+  category: RelationRef | null;
+  brand: RelationRef | null;
+  /** Primary image (lowest sortOrder), when the product has any. */
+  image: ProductImageDTO | null;
+  createdAt: Date;
+}
+
+export interface ProductDetail extends ProductSummary {
+  description: string;
+  tags: string[];
+  sku?: string;
+  images: ProductImageDTO[];
+}
+
+interface Relations {
+  categories: Map<string, RelationRef>;
+  brands: Map<string, RelationRef>;
+  imagesByProduct: Map<string, ProductImageDTO[]>;
+}
+
+function toImageDTO(image: {
+  _id: { toString(): string };
+  product: { toString(): string };
+  alt: string;
+  width: number;
+  height: number;
+}): ProductImageDTO {
+  const id = image._id.toString();
+  return {
+    id,
+    // Served by the immutable image route (separate /api/images namespace —
+    // see the note in that route file).
+    url: `/api/images/${image.product.toString()}/${id}`,
+    alt: image.alt,
+    width: image.width,
+    height: image.height,
+  };
+}
+
+/**
+ * Loads categories, brands and image metadata for a batch of products in
+ * exactly three queries — never N+1, never the image Buffers.
+ */
+async function loadRelations(docs: ProductSchemaType[]): Promise<Relations> {
+  const relations: Relations = {
+    categories: new Map(),
+    brands: new Map(),
+    imagesByProduct: new Map(),
+  };
+
+  if (docs.length === 0) return relations;
+
+  const categoryIds = [
+    ...new Set(docs.map((doc) => doc.category?.toString()).filter(Boolean)),
+  ] as string[];
+  const brandIds = [
+    ...new Set(docs.map((doc) => doc.brand?.toString()).filter(Boolean)),
+  ] as string[];
+  const productIds = docs.map((doc) => doc._id.toString());
+
+  const [categories, brands, images] = await Promise.all([
+    categoryIds.length
+      ? Category.find({ _id: { $in: categoryIds } }).select("name slug").lean()
+      : Promise.resolve([]),
+    brandIds.length
+      ? Brand.find({ _id: { $in: brandIds } }).select("name slug").lean()
+      : Promise.resolve([]),
+    // `data` is select:false, so only metadata comes back.
+    ProductImage.find({ product: { $in: productIds } })
+      .select("product alt sortOrder width height")
+      .sort({ product: 1, sortOrder: 1 })
+      .lean(),
+  ]);
+
+  for (const doc of categories) {
+    relations.categories.set(doc._id.toString(), {
+      id: doc._id.toString(),
+      name: doc.name,
+      slug: doc.slug,
+    });
+  }
+
+  for (const doc of brands) {
+    relations.brands.set(doc._id.toString(), {
+      id: doc._id.toString(),
+      name: doc.name,
+      slug: doc.slug,
+    });
+  }
+
+  for (const image of images) {
+    const productId = image.product.toString();
+    const list = relations.imagesByProduct.get(productId) ?? [];
+    list.push(toImageDTO(image));
+    relations.imagesByProduct.set(productId, list);
+  }
+
+  return relations;
+}
+
+function toSummary(doc: ProductSchemaType, relations: Relations): ProductSummary {
+  const id = doc._id.toString();
+  const images = relations.imagesByProduct.get(id) ?? [];
+
+  return {
+    id,
+    name: doc.name,
+    slug: doc.slug,
+    price: doc.price,
+    compareAtPrice: doc.compareAtPrice ?? undefined,
+    stock: doc.stock,
+    isFeatured: doc.isFeatured,
+    rating: {
+      average: doc.rating?.average ?? 0,
+      count: doc.rating?.count ?? 0,
+    },
+    soldCount: doc.soldCount,
+    category: doc.category
+      ? relations.categories.get(doc.category.toString()) ?? null
+      : null,
+    brand: doc.brand ? relations.brands.get(doc.brand.toString()) ?? null : null,
+    image: images[0] ?? null,
+    createdAt: doc.createdAt,
+  };
+}
+
+function toDetail(doc: ProductSchemaType, relations: Relations): ProductDetail {
+  const summary = toSummary(doc, relations);
+  const images = relations.imagesByProduct.get(summary.id) ?? [];
+
+  return {
+    ...summary,
+    description: doc.description,
+    tags: doc.tags ?? [],
+    sku: doc.sku ?? undefined,
+    images,
+  };
+}
+
+/**
+ * Paged, filtered, sorted product search for the listing page and
+ * `GET /api/products`.
+ *
+ * An unknown category/brand slug yields an empty page rather than an error —
+ * the URL is still valid, it simply matches nothing.
+ */
+export async function listProducts(
+  query: ListProductsQuery,
+): Promise<{ items: ProductSummary[]; meta: PaginationMeta }> {
+  await connectDB();
+
+  const context: { categoryId?: string; brandId?: string } = {};
+
+  if (query.category) {
+    const category = await Category.findOne({ slug: query.category, isActive: true })
+      .select("_id")
+      .lean();
+    if (!category) {
+      return { items: [], meta: buildPaginationMeta(query.page, query.limit, 0) };
+    }
+    context.categoryId = category._id.toString();
+  }
+
+  if (query.brand) {
+    const brand = await Brand.findOne({ slug: query.brand, isActive: true })
+      .select("_id")
+      .lean();
+    if (!brand) {
+      return { items: [], meta: buildPaginationMeta(query.page, query.limit, 0) };
+    }
+    context.brandId = brand._id.toString();
+  }
+
+  const filter = buildProductFilter(query, context);
+  const sort = buildProductSort(query.sort);
+
+  const [docs, total] = await Promise.all([
+    Product.find(filter)
+      .sort(sort)
+      .skip((query.page - 1) * query.limit)
+      .limit(query.limit)
+      .lean(),
+    Product.countDocuments(filter),
+  ]);
+
+  const items = await hydrate(docs);
+
+  return { items, meta: buildPaginationMeta(query.page, query.limit, total) };
+}
+
+async function hydrate(docs: ProductSchemaType[]): Promise<ProductSummary[]> {
+  const relations = await loadRelations(docs);
+  return docs.map((doc) => toSummary(doc, relations));
+}
+
+/** Published product by slug, or `null` (drafts/archived are invisible). */
+export async function getProductBySlug(slug: string): Promise<ProductDetail | null> {
+  await connectDB();
+
+  const doc = await Product.findOne({ slug, status: "published" }).lean();
+  if (!doc) return null;
+
+  const relations = await loadRelations([doc]);
+  return toDetail(doc, relations);
+}
+
+/** Home page "Featured" rail. */
+export async function getFeaturedProducts(limit = 8): Promise<ProductSummary[]> {
+  await connectDB();
+
+  const docs = await Product.find({ status: "published", isFeatured: true })
+    .sort({ soldCount: -1, createdAt: -1 })
+    .limit(limit)
+    .lean();
+
+  return hydrate(docs);
+}
+
+/** Home page "New arrivals" rail. */
+export async function getNewArrivals(limit = 8): Promise<ProductSummary[]> {
+  await connectDB();
+
+  const docs = await Product.find({ status: "published" })
+    .sort({ createdAt: -1, _id: -1 })
+    .limit(limit)
+    .lean();
+
+  return hydrate(docs);
+}
+
+/** Same-category alternatives shown on the product detail page. */
+export async function getRelatedProducts(
+  productId: string,
+  categoryId: string,
+  limit = 4,
+): Promise<ProductSummary[]> {
+  await connectDB();
+
+  const docs = await Product.find({
+    status: "published",
+    category: categoryId,
+    _id: { $ne: productId },
+  })
+    .sort({ soldCount: -1, createdAt: -1 })
+    .limit(limit)
+    .lean();
+
+  return hydrate(docs);
+}

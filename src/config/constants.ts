@@ -28,3 +28,16 @@ export const PRODUCT_SORT_OPTIONS = [
   "price_desc",
   "popular",
 ] as const;
+
+export type ProductSort = (typeof PRODUCT_SORT_OPTIONS)[number];
+
+/** Store currency — prices are stored as plain numbers in this currency. */
+export const CURRENCY = {
+  code: "BDT",
+  symbol: "৳",
+  /** Deterministic English grouping (12,345) regardless of server locale. */
+  locale: "en-US",
+} as const;
+
+/** Storefront listing page size (kept below MAX_LIMIT on purpose). */
+export const STOREFRONT_PAGE_SIZE = 12;

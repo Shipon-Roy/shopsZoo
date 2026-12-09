@@ -13,7 +13,11 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "ShopsZoo",
+  metadataBase: new URL(process.env.NEXTAUTH_URL ?? "http://localhost:3000"),
+  title: {
+    default: "ShopsZoo — online shopping for fashion, electronics, home & more",
+    template: "%s | ShopsZoo",
+  },
   description: "ShopsZoo — online shopping for fashion, electronics, home & more",
 };
 
