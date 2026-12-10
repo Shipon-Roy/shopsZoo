@@ -64,7 +64,8 @@ interface Relations {
   imagesByProduct: Map<string, ProductImageDTO[]>;
 }
 
-function toImageDTO(image: {
+/** Maps image metadata to its public DTO (URL built by the shared route). */
+export function toImageDTO(image: {
   _id: { toString(): string };
   product: { toString(): string };
   alt: string;

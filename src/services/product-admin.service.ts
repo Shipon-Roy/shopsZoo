@@ -1,0 +1,719 @@
+import { Types, type QueryFilter } from "mongoose";
+
+import type { AuthContext } from "@/lib/auth/guards";
+import { connectDB } from "@/lib/db";
+import { BadRequestError, ConflictError, NotFoundError } from "@/lib/errors/api-error";
+import { isDuplicateKeyError } from "@/lib/utils/mongo";
+import { validateImageBuffer } from "@/lib/utils/image";
+import { buildPaginationMeta } from "@/lib/utils/pagination";
+import { slugify } from "@/lib/utils/slug";
+import { IMAGE_UPLOAD, type ProductStatus } from "@/config/constants";
+import { Brand } from "@/models/Brand";
+import { Category } from "@/models/Category";
+import { Product, type ProductSchemaType } from "@/models/Product";
+import { ProductImage } from "@/models/ProductImage";
+import type {
+  CreateProductInput,
+  ListAdminProductsQuery,
+  UpdateImageInput,
+  UpdateProductInput,
+} from "@/lib/validations/admin.schema";
+import type { PaginationMeta } from "@/types/api";
+
+import { recordActivity } from "./activity-log.service";
+import {
+  toImageDTO,
+  type ProductImageDTO,
+  type RelationRef,
+} from "./products.service";
+
+/**
+ * Write-side service for products and their images (Phase 4 dashboard).
+ *
+ * The storefront read model stays in `products.service.ts` and only ever
+ * returns `published` products; every function here can see and touch all
+ * statuses and is guarded by `requirePermission("products", …)` at the
+ * route layer (`status` changes require the separate `products:publish`).
+ */
+
+export interface AdminProductListItem {
+  id: string;
+  name: string;
+  slug: string;
+  status: ProductStatus;
+  price: number;
+  compareAtPrice?: number;
+  stock: number;
+  isFeatured: boolean;
+  sku?: string;
+  soldCount: number;
+  category: RelationRef | null;
+  brand: RelationRef | null;
+  image: ProductImageDTO | null;
+  imageCount: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface AdminProductDetail extends AdminProductListItem {
+  description: string;
+  tags: string[];
+  images: ProductImageDTO[];
+}
+
+interface AdminRelations {
+  categories: Map<string, RelationRef>;
+  brands: Map<string, RelationRef>;
+  imagesByProduct: Map<string, ProductImageDTO[]>;
+}
+
+/**
+ * Loads categories, brands (including inactive ones — the dashboard must
+ * show the true label) and image metadata in exactly three queries.
+ */
+async function loadAdminRelations(docs: ProductSchemaType[]): Promise<AdminRelations> {
+  const relations: AdminRelations = {
+    categories: new Map(),
+    brands: new Map(),
+    imagesByProduct: new Map(),
+  };
+
+  if (docs.length === 0) return relations;
+
+  const categoryIds = [
+    ...new Set(docs.map((doc) => doc.category?.toString()).filter(Boolean)),
+  ] as string[];
+  const brandIds = [
+    ...new Set(docs.map((doc) => doc.brand?.toString()).filter(Boolean)),
+  ] as string[];
+  const productIds = docs.map((doc) => doc._id.toString());
+
+  const [categories, brands, images] = await Promise.all([
+    categoryIds.length
+      ? Category.find({ _id: { $in: categoryIds } }).select("name slug").lean()
+      : Promise.resolve([]),
+    brandIds.length
+      ? Brand.find({ _id: { $in: brandIds } }).select("name slug").lean()
+      : Promise.resolve([]),
+    ProductImage.find({ product: { $in: productIds } })
+      .select("product alt sortOrder width height")
+      .sort({ product: 1, sortOrder: 1 })
+      .lean(),
+  ]);
+
+  for (const doc of categories) {
+    relations.categories.set(doc._id.toString(), {
+      id: doc._id.toString(),
+      name: doc.name,
+      slug: doc.slug,
+    });
+  }
+  for (const doc of brands) {
+    relations.brands.set(doc._id.toString(), {
+      id: doc._id.toString(),
+      name: doc.name,
+      slug: doc.slug,
+    });
+  }
+  for (const image of images) {
+    const productId = image.product.toString();
+    const list = relations.imagesByProduct.get(productId) ?? [];
+    list.push(toImageDTO(image));
+    relations.imagesByProduct.set(productId, list);
+  }
+
+  return relations;
+}
+
+function toListItem(
+  doc: ProductSchemaType,
+  relations: AdminRelations,
+): AdminProductListItem {
+  const id = doc._id.toString();
+  const images = relations.imagesByProduct.get(id) ?? [];
+
+  return {
+    id,
+    name: doc.name,
+    slug: doc.slug,
+    status: doc.status,
+    price: doc.price,
+    compareAtPrice: doc.compareAtPrice ?? undefined,
+    stock: doc.stock,
+    isFeatured: doc.isFeatured,
+    sku: doc.sku ?? undefined,
+    soldCount: doc.soldCount,
+    category: doc.category
+      ? relations.categories.get(doc.category.toString()) ?? null
+      : null,
+    brand: doc.brand ? relations.brands.get(doc.brand.toString()) ?? null : null,
+    image: images[0] ?? null,
+    imageCount: images.length,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}
+
+function toDetail(
+  doc: ProductSchemaType,
+  relations: AdminRelations,
+): AdminProductDetail {
+  const id = doc._id.toString();
+  return {
+    ...toListItem(doc, relations),
+    description: doc.description,
+    tags: doc.tags ?? [],
+    images: relations.imagesByProduct.get(id) ?? [],
+  };
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+const ADMIN_SORTS: Record<ListAdminProductsQuery["sort"], Record<string, 1 | -1>> = {
+  updated: { updatedAt: -1, _id: -1 },
+  recent: { createdAt: -1, _id: -1 },
+  name: { name: 1, _id: 1 },
+  price: { price: -1, _id: -1 },
+};
+
+/** Paged product list across every status, for the dashboard table. */
+export async function listProductsAdmin(
+  query: ListAdminProductsQuery,
+): Promise<{ items: AdminProductListItem[]; meta: PaginationMeta }> {
+  await connectDB();
+
+  const filter: QueryFilter<ProductSchemaType> = {};
+
+  if (query.q) {
+    const pattern = escapeRegex(query.q);
+    filter.$or = [
+      { name: { $regex: pattern, $options: "i" } },
+      { slug: { $regex: pattern, $options: "i" } },
+      { sku: { $regex: pattern, $options: "i" } },
+    ];
+  }
+
+  if (query.status !== "all") filter.status = query.status;
+
+  // Unknown filter slugs yield an empty page rather than an error.
+  if (query.category) {
+    const category = await Category.findOne({ slug: query.category }).select("_id").lean();
+    if (!category) {
+      return { items: [], meta: buildPaginationMeta(query.page, query.limit, 0) };
+    }
+    filter.category = category._id;
+  }
+  if (query.brand) {
+    const brand = await Brand.findOne({ slug: query.brand }).select("_id").lean();
+    if (!brand) {
+      return { items: [], meta: buildPaginationMeta(query.page, query.limit, 0) };
+    }
+    filter.brand = brand._id;
+  }
+
+  const [docs, total] = await Promise.all([
+    Product.find(filter)
+      .sort(ADMIN_SORTS[query.sort])
+      .skip((query.page - 1) * query.limit)
+      .limit(query.limit)
+      .lean(),
+    Product.countDocuments(filter),
+  ]);
+
+  const relations = await loadAdminRelations(docs);
+
+  return {
+    items: docs.map((doc) => toListItem(doc, relations)),
+    meta: buildPaginationMeta(query.page, query.limit, total),
+  };
+}
+
+/** Single product by id (any status) with all images, or `null`. */
+export async function getProductAdmin(id: string): Promise<AdminProductDetail | null> {
+  await connectDB();
+
+  const doc = await Product.findById(id).lean();
+  if (!doc) return null;
+
+  const relations = await loadAdminRelations([doc]);
+  return toDetail(doc, relations);
+}
+
+/** An explicit slug must be free; a derived one is uniquified with a suffix. */
+async function ensureSlugAvailable(slug: string): Promise<void> {
+  const existing = await Product.findOne({ slug }).select("_id").lean();
+  if (existing) {
+    throw new ConflictError(`A product with the slug "${slug}" already exists`);
+  }
+}
+
+async function deriveUniqueSlug(name: string): Promise<string> {
+  const base = slugify(name);
+  let candidate = base;
+
+  for (let attempt = 2; attempt <= 100; attempt += 1) {
+    const taken = await Product.exists({ slug: candidate });
+    if (!taken) return candidate;
+    candidate = `${base}-${attempt}`;
+  }
+
+  // Pathological case: 100 siblings with the same name.
+  return `${base}-${Date.now().toString(36)}`;
+}
+
+async function assertCategory(categoryId: string): Promise<void> {
+  const exists = await Category.exists({ _id: categoryId });
+  if (!exists) throw new BadRequestError("The selected category does not exist");
+}
+
+async function assertBrand(brandId: string): Promise<void> {
+  const exists = await Brand.exists({ _id: brandId });
+  if (!exists) throw new BadRequestError("The selected brand does not exist");
+}
+
+async function hydrateById(id: string): Promise<AdminProductDetail> {
+  const detail = await getProductAdmin(id);
+  if (!detail) throw new NotFoundError("Product");
+  return detail;
+}
+
+export async function createProduct(
+  input: CreateProductInput,
+  actor: AuthContext,
+  requestMeta: { ip?: string; userAgent?: string } = {},
+): Promise<AdminProductDetail> {
+  await connectDB();
+
+  await assertCategory(input.category);
+  if (input.brand) await assertBrand(input.brand);
+
+  // Explicit slug → hard conflict; derived slug → silently uniquified.
+  const slug = input.slug ?? (await deriveUniqueSlug(input.name));
+  if (input.slug) await ensureSlugAvailable(input.slug);
+
+  let doc: ProductSchemaType;
+  try {
+    doc = await Product.create({
+      name: input.name,
+      slug,
+      description: input.description,
+      category: input.category,
+      brand: input.brand,
+      sku: input.sku || undefined,
+      price: input.price,
+      compareAtPrice: input.compareAtPrice,
+      stock: input.stock,
+      tags: input.tags,
+      status: input.status,
+      isFeatured: input.isFeatured,
+    });
+  } catch (error) {
+    if (isDuplicateKeyError(error)) {
+      throw new ConflictError(
+        input.sku
+          ? `A product with the SKU "${input.sku}" already exists`
+          : `A product with the slug "${slug}" already exists`,
+      );
+    }
+    throw error;
+  }
+
+  const id = doc._id.toString();
+
+  await recordActivity({
+    actor: actor.id,
+    actorRole: actor.role,
+    action: "created",
+    module: "products",
+    targetId: id,
+    targetModel: "Product",
+    description: `Created product ${doc.name}`,
+    metadata: { slug, status: doc.status, price: doc.price },
+    ...requestMeta,
+  });
+
+  return hydrateById(id);
+}
+
+export async function updateProduct(
+  id: string,
+  input: UpdateProductInput,
+  actor: AuthContext,
+  requestMeta: { ip?: string; userAgent?: string } = {},
+): Promise<AdminProductDetail> {
+  await connectDB();
+
+  const doc = await Product.findById(id);
+  if (!doc) throw new NotFoundError("Product");
+
+  if (input.category !== undefined) await assertCategory(input.category);
+  if (input.brand !== undefined) await assertBrand(input.brand);
+
+  if (input.slug !== undefined && input.slug !== doc.slug) {
+    await ensureSlugAvailable(input.slug);
+  }
+
+  // Cross-field check against the *final* values, not just this payload.
+  const finalPrice = input.price ?? doc.price;
+  const finalCompareAt = input.clearCompareAtPrice
+    ? undefined
+    : (input.compareAtPrice ?? doc.compareAtPrice);
+  if (finalCompareAt !== undefined && finalCompareAt <= finalPrice) {
+    throw new BadRequestError("Compare-at price must be higher than the selling price", [
+      { path: "compareAtPrice", message: "Compare-at price must be higher than the selling price" },
+    ]);
+  }
+
+  const changedFields: string[] = [];
+
+  if (input.name !== undefined && input.name !== doc.name) {
+    doc.name = input.name;
+    changedFields.push("name");
+  }
+  if (input.slug !== undefined && input.slug !== doc.slug) {
+    doc.slug = input.slug;
+    changedFields.push("slug");
+  }
+  if (input.description !== undefined && input.description !== doc.description) {
+    doc.description = input.description;
+    changedFields.push("description");
+  }
+  if (input.category !== undefined && input.category !== doc.category?.toString()) {
+    doc.category = new Types.ObjectId(input.category);
+    changedFields.push("category");
+  }
+  if (input.clearBrand && doc.brand !== undefined) {
+    doc.brand = undefined;
+    changedFields.push("brand");
+  } else if (input.brand !== undefined && input.brand !== doc.brand?.toString()) {
+    doc.brand = new Types.ObjectId(input.brand);
+    changedFields.push("brand");
+  }
+  if (input.clearSku && doc.sku !== undefined) {
+    doc.sku = undefined;
+    changedFields.push("sku");
+  } else if (input.sku !== undefined && input.sku !== (doc.sku ?? "")) {
+    doc.sku = input.sku;
+    changedFields.push("sku");
+  }
+  if (input.price !== undefined && input.price !== doc.price) {
+    doc.price = input.price;
+    changedFields.push("price");
+  }
+  if (input.clearCompareAtPrice && doc.compareAtPrice !== undefined) {
+    doc.compareAtPrice = undefined;
+    changedFields.push("compareAtPrice");
+  } else if (
+    input.compareAtPrice !== undefined &&
+    input.compareAtPrice !== doc.compareAtPrice
+  ) {
+    doc.compareAtPrice = input.compareAtPrice;
+    changedFields.push("compareAtPrice");
+  }
+  if (input.stock !== undefined && input.stock !== doc.stock) {
+    doc.stock = input.stock;
+    changedFields.push("stock");
+  }
+  if (input.tags !== undefined) {
+    const next = [...new Set(input.tags)];
+    if (next.join("\u0000") !== (doc.tags ?? []).join("\u0000")) {
+      doc.tags = next;
+      changedFields.push("tags");
+    }
+  }
+  if (input.isFeatured !== undefined && input.isFeatured !== doc.isFeatured) {
+    doc.isFeatured = input.isFeatured;
+    changedFields.push("isFeatured");
+  }
+
+  if (changedFields.length === 0) return hydrateById(id);
+
+  try {
+    await doc.save();
+  } catch (error) {
+    if (isDuplicateKeyError(error)) {
+      throw new ConflictError(
+        input.sku
+          ? `A product with the SKU "${input.sku}" already exists`
+          : `A product with the slug "${doc.slug}" already exists`,
+      );
+    }
+    throw error;
+  }
+
+  await recordActivity({
+    actor: actor.id,
+    actorRole: actor.role,
+    action: "updated",
+    module: "products",
+    targetId: id,
+    targetModel: "Product",
+    description: `Updated product ${doc.name}`,
+    metadata: { fields: changedFields },
+    ...requestMeta,
+  });
+
+  return hydrateById(id);
+}
+
+/**
+ * Moves a product between draft / published / archived.
+ * Route-level guard: requires the `products:publish` permission.
+ */
+export async function setProductStatus(
+  id: string,
+  status: ProductStatus,
+  actor: AuthContext,
+  requestMeta: { ip?: string; userAgent?: string } = {},
+): Promise<AdminProductDetail> {
+  await connectDB();
+
+  const doc = await Product.findById(id);
+  if (!doc) throw new NotFoundError("Product");
+
+  const previous = doc.status;
+  if (previous !== status) {
+    doc.status = status;
+    await doc.save();
+
+    await recordActivity({
+      actor: actor.id,
+      actorRole: actor.role,
+      action: "status_changed",
+      module: "products",
+      targetId: id,
+      targetModel: "Product",
+      description: `Changed status of ${doc.name}: ${previous} → ${status}`,
+      metadata: { from: previous, to: status },
+      ...requestMeta,
+    });
+  }
+
+  return hydrateById(id);
+}
+
+/** Hard-deletes a product together with its images. */
+export async function deleteProduct(
+  id: string,
+  actor: AuthContext,
+  requestMeta: { ip?: string; userAgent?: string } = {},
+): Promise<{ deleted: true; imagesRemoved: number }> {
+  await connectDB();
+
+  const doc = await Product.findById(id).lean();
+  if (!doc) throw new NotFoundError("Product");
+
+  const imagesRemoved = await ProductImage.deleteMany({ product: id }).then(
+    (result) => result.deletedCount,
+  );
+  await Product.deleteOne({ _id: id });
+
+  await recordActivity({
+    actor: actor.id,
+    actorRole: actor.role,
+    action: "deleted",
+    module: "products",
+    targetId: id,
+    targetModel: "Product",
+    description: `Deleted product ${doc.name}`,
+    metadata: { slug: doc.slug, imagesRemoved },
+    ...requestMeta,
+  });
+
+  return { deleted: true, imagesRemoved };
+}
+
+/* ------------------------------------------------------------------ */
+/* Form options                                                        */
+/* ------------------------------------------------------------------ */
+
+export interface TaxonomyOption {
+  id: string;
+  name: string;
+  slug: string;
+  isActive: boolean;
+}
+
+/**
+ * Every category and brand for the dashboard's selects.
+ *
+ * Inactive rows are included on purpose: editing an existing product must
+ * keep showing its current (possibly deactivated) category, and the
+ * dashboard is the only place where inactive taxonomy is meaningful —
+ * the storefront keeps filtering them out.
+ */
+export async function loadProductFormOptions(): Promise<{
+  categories: TaxonomyOption[];
+  brands: TaxonomyOption[];
+}> {
+  await connectDB();
+
+  const [categories, brands] = await Promise.all([
+    Category.find()
+      .select("name slug isActive")
+      .sort({ sortOrder: 1, name: 1 })
+      .lean(),
+    Brand.find().select("name slug isActive").sort({ name: 1 }).lean(),
+  ]);
+
+  const toOption = (doc: { _id: { toString(): string }; name: string; slug: string; isActive: boolean }): TaxonomyOption => ({
+    id: doc._id.toString(),
+    name: doc.name,
+    slug: doc.slug,
+    isActive: doc.isActive,
+  });
+
+  return {
+    categories: categories.map(toOption),
+    brands: brands.map(toOption),
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Images                                                               */
+/* ------------------------------------------------------------------ */
+
+export interface AddImageInput {
+  buffer: Buffer;
+  /** Original client file name (extension check). */
+  fileName?: string | null;
+  /** Client-declared MIME type (cross-checked against the bytes). */
+  mimeType?: string | null;
+  alt?: string | null;
+}
+
+/**
+ * Validates and stores a product image.
+ *
+ * The bytes are sniffed server-side (magic bytes + parsed dimensions) —
+ * neither the declared content type nor the extension is trusted.
+ */
+export async function addProductImage(
+  productId: string,
+  input: AddImageInput,
+  actor: AuthContext,
+  requestMeta: { ip?: string; userAgent?: string } = {},
+): Promise<ProductImageDTO> {
+  await connectDB();
+
+  const product = await Product.findById(productId).lean();
+  if (!product) throw new NotFoundError("Product");
+
+  const validation = validateImageBuffer(input.buffer, input.mimeType, input.fileName);
+  if (!validation.ok) throw new BadRequestError(validation.reason);
+
+  const existing = await ProductImage.countDocuments({ product: productId });
+  if (existing >= IMAGE_UPLOAD.MAX_IMAGES_PER_PRODUCT) {
+    throw new ConflictError(
+      `A product can have at most ${IMAGE_UPLOAD.MAX_IMAGES_PER_PRODUCT} images`,
+    );
+  }
+
+  const sortOrder = await ProductImage.findOne({ product: productId })
+    .sort({ sortOrder: -1 })
+    .select("sortOrder")
+    .lean()
+    .then((doc) => (doc ? doc.sortOrder + 1 : 0));
+
+  const image = await ProductImage.create({
+    product: productId,
+    alt: input.alt?.trim() || `${product.name} photo ${existing + 1}`,
+    sortOrder,
+    contentType: validation.info.contentType,
+    width: validation.info.width,
+    height: validation.info.height,
+    data: input.buffer,
+    sizeBytes: input.buffer.byteLength,
+  });
+
+  const dto = toImageDTO(image);
+
+  await recordActivity({
+    actor: actor.id,
+    actorRole: actor.role,
+    action: "image_added",
+    module: "products",
+    targetId: productId,
+    targetModel: "Product",
+    description: `Added image to ${product.name}`,
+    metadata: { imageId: dto.id, contentType: validation.info.contentType },
+    ...requestMeta,
+  });
+
+  return dto;
+}
+
+export async function updateProductImage(
+  productId: string,
+  imageId: string,
+  input: UpdateImageInput,
+  actor: AuthContext,
+  requestMeta: { ip?: string; userAgent?: string } = {},
+): Promise<ProductImageDTO> {
+  await connectDB();
+
+  const image = await ProductImage.findOne({ _id: imageId, product: productId });
+  if (!image) throw new NotFoundError("Image");
+
+  const changedFields: string[] = [];
+
+  if (input.alt !== undefined && input.alt !== image.alt) {
+    image.alt = input.alt;
+    changedFields.push("alt");
+  }
+  if (input.sortOrder !== undefined && input.sortOrder !== image.sortOrder) {
+    image.sortOrder = input.sortOrder;
+    changedFields.push("sortOrder");
+  }
+
+  if (changedFields.length === 0) return toImageDTO(image);
+
+  await image.save();
+
+  await recordActivity({
+    actor: actor.id,
+    actorRole: actor.role,
+    action: "image_updated",
+    module: "products",
+    targetId: productId,
+    targetModel: "Product",
+    description: `Updated image ${imageId} on product`,
+    metadata: { imageId, fields: changedFields },
+    ...requestMeta,
+  });
+
+  return toImageDTO(image);
+}
+
+export async function removeProductImage(
+  productId: string,
+  imageId: string,
+  actor: AuthContext,
+  requestMeta: { ip?: string; userAgent?: string } = {},
+): Promise<{ deleted: true }> {
+  await connectDB();
+
+  const [image, product] = await Promise.all([
+    ProductImage.findOne({ _id: imageId, product: productId }).lean(),
+    Product.findById(productId).select("name").lean(),
+  ]);
+  if (!image || !product) throw new NotFoundError("Image");
+
+  await ProductImage.deleteOne({ _id: imageId });
+
+  await recordActivity({
+    actor: actor.id,
+    actorRole: actor.role,
+    action: "image_removed",
+    module: "products",
+    targetId: productId,
+    targetModel: "Product",
+    description: `Removed an image from ${product.name}`,
+    metadata: { imageId },
+    ...requestMeta,
+  });
+
+  return { deleted: true };
+}

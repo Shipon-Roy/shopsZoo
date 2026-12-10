@@ -100,6 +100,52 @@ export async function requirePermission(
   return context;
 }
 
+/**
+ * Page-level access probe for dashboard server components.
+ *
+ * `requirePermission` throws an `ApiError`, which is right for Route
+ * Handlers but wrong for a page: a signed-out visitor must land on
+ * `/login` and a moderator missing the key must see a friendly panel
+ * instead of an error boundary. Pages therefore use this discriminated
+ * union:
+ *
+ * ```ts
+ * const access = await checkModuleAccess("products", "view");
+ * if (access.status === "unauthenticated") redirect("/login");
+ * if (access.status === "forbidden") return <AccessDenied module="products" action="view" />;
+ * const { actor } = access; // narrowed to the allowed branch
+ * ```
+ *
+ * The check always reads role + permissions from the database, never from
+ * the JWT, so a revoked grant takes effect on the next page load.
+ */
+export type ModuleAccess =
+  | { status: "unauthenticated" }
+  | { status: "forbidden"; actor: AuthContext }
+  | { status: "allowed"; actor: AuthContext };
+
+export async function checkModuleAccess(
+  module: PermissionModule,
+  action: PermissionAction = "view",
+): Promise<ModuleAccess> {
+  let context: AuthContext | null;
+
+  try {
+    context = await loadAuthContext();
+  } catch {
+    // Blocked account — the session must stop working, so treat it as signed out.
+    context = null;
+  }
+
+  if (!context) return { status: "unauthenticated" };
+
+  if (!hasPermission(context.role, context.permissions, module, action)) {
+    return { status: "forbidden", actor: context };
+  }
+
+  return { status: "allowed", actor: context };
+}
+
 /** Non-throwing permission probe for building permission-aware navigation. */
 export async function can(
   module: PermissionModule,

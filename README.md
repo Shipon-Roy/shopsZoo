@@ -79,8 +79,9 @@ src/
 ├── app/
 │   ├── (auth)/           # Login / register pages          [Phase 2 ✅]
 │   ├── (store)/          # Storefront shell, home, listing, PDP, collections [Phase 3 ✅]
-│   ├── dashboard/        # Admin shell + overview          [Phase 2 ✅, modules in Phase 4]
+│   ├── dashboard/        # Admin shell + product/taxonomy modules  [Phase 2 ✅, Phase 4 ✅]
 │   └── api/              # Route Handlers (thin; logic lives in services)
+│       ├── admin/        # Permission-guarded CRUD (products, categories, brands, images)
 │       ├── products/     # Public catalogue + product detail
 │       ├── categories/   # Public category list
 │       ├── brands/       # Public brand list
@@ -129,6 +130,33 @@ scripts/                  # seed-super-admin, seed-catalog, load-env, PNG genera
 | `GET /api/brands` | Active brands with published-product counts |
 | `GET /api/images/[id]/[imageId]` | Immutable product image binary |
 
+## Admin dashboard (Phase 4)
+
+- **Routes** — `/dashboard/products` (filterable table incl. drafts/archived), `/dashboard/products/new` and `/dashboard/products/[id]` (RHF + Zod form, gallery manager, status control), `/dashboard/categories` and `/dashboard/brands` (inline create/edit/reorder tables).
+- **Permissions** — every `/api/admin/*` handler calls `requirePermission()` server-side: categories/brands need `view`/`create`/`update`/`delete`; products need the same, plus a separate `products:publish` for `POST /api/admin/products/[id]/status` and for creating a product with `status ≠ "draft"`. The UI mirrors these gates (hidden buttons, read-only status select), but the server is the enforcement point.
+- **Slugs** — an explicit `slug` that exists answers `409`; an omitted slug is derived from the name and auto-uniquified (`-2`, `-3`, …).
+- **Taxonomy deletes** — a category/brand still referenced by products answers `409` (deactivate it instead); once unreferenced, `DELETE` succeeds.
+- **Images** — multipart upload (`file` + optional `alt`) validated by magic bytes + parsed dimensions, 2 MB per file, 8 images per product; the declared MIME type, file extension and bytes must all agree. Stored in MongoDB, served by the immutable image route.
+- **Query parsing** — API routes parse strictly (`400` + Zod issues); dashboard pages parse leniently (`src/lib/validations/admin.schema.ts` walks the *schema shape*, so hand-edited URL params fall back to defaults and never 500).
+- **Audit** — every mutation writes an `activity_logs` row (actor, action, module, metadata, IP, user agent).
+
+### Admin API surface
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/admin/products` | List all products incl. drafts (`q`, `category`, `brand`, `status`, `sort`, `page`, `limit`) |
+| `POST /api/admin/products` | Create (explicit slug → 409, derived slug → auto-uniquified) |
+| `PATCH /api/admin/products/[id]` | Partial update (`clearBrand`/`clearSku`/`clearCompareAtPrice` to unset) |
+| `DELETE /api/admin/products/[id]` | Delete product + its images |
+| `POST /api/admin/products/[id]/status` | draft / published / archived (requires `products:publish`) |
+| `POST /api/admin/products/[id]/images` | Multipart image upload (validated server-side) |
+| `PATCH /api/admin/products/[id]/images/[imageId]` | Alt text / ordering |
+| `DELETE /api/admin/products/[id]/images/[imageId]` | Remove one image |
+| `GET /api/admin/categories` · `POST` | List (incl. inactive, with product counts) / create |
+| `PATCH /api/admin/categories/[id]` · `DELETE` | Update / delete (409 while referenced) |
+| `GET /api/admin/brands` · `POST` | List / create |
+| `PATCH /api/admin/brands/[id]` · `DELETE` | Update / delete (409 while referenced) |
+
 ## Authentication & RBAC
 
 - **Providers** — Auth.js (next-auth v4) credentials provider, bcrypt-hashed passwords, JWT sessions (7 days). No auth adapter: accounts live in our own `users` collection.
@@ -146,11 +174,14 @@ scripts/                  # seed-super-admin, seed-catalog, load-env, PNG genera
 
 | Layer | Location | Needs |
 |---|---|---|
-| Unit (104) | `src/lib/**`, `src/config/**` | nothing — pure functions |
+| Unit (162) | `src/lib/**`, `src/config/**` | nothing — pure functions |
 | Integration (21) | `src/test/integration.test.ts` | a MongoDB (see below) |
 | Integration (27) | `src/test/catalog.integration.test.ts` | a MongoDB (see below) |
+| Integration (39) | `src/test/admin-catalog.integration.test.ts` | a MongoDB (see below) |
 
-The Phase 2 suite covers registration, password hashing, authentication, blocking, moderator CRUD, permission assignment and activity logging; the Phase 3 suite covers catalogue visibility (drafts/archived), filters, sorts, pagination, relation hydration and taxonomy counts — both against a real database. The suites wipe only their own collections and can run in any order.
+**249 tests total.** The Phase 2 suite covers registration, password hashing, authentication, blocking, moderator CRUD, permission assignment and activity logging; the Phase 3 suite covers catalogue visibility (drafts/archived), filters, sorts, pagination, relation hydration and taxonomy counts; the Phase 4 suite covers permission-guarded product/category/brand CRUD, slug conflict rules, reference-checked deletes, status transitions, image upload validation (magic bytes, dimensions, size limit, per-product cap) and activity logging — all against a real database.
+
+The suites wipe only their own collections, but they share one test database, so `vitest.config.mts` sets `fileParallelism: false` and the files run sequentially (adding a suite that runs in parallel would let it wipe another suite's rows mid-run).
 
 MongoDB for integration tests, in order of preference:
 
@@ -165,7 +196,7 @@ MongoDB for integration tests, in order of preference:
 | 1 | Foundation (config, DB, errors, utilities, health check) | ✅ |
 | 2 | Authentication & RBAC (login/register, guards, moderators, audit log) | ✅ |
 | 3 | Storefront (home, listing, search, filters, details) | ✅ |
-| 4 | Product / category / brand management | ⬜ |
+| 4 | Product / category / brand management | ✅ |
 | 5 | Cart, wishlist, checkout, COD orders | ⬜ |
 | 6 | Courier integration (adapter pattern) | ⬜ |
 | 7 | Customers, reviews, notifications, analytics, logs | ⬜ |

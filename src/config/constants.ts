@@ -31,6 +31,15 @@ export const PRODUCT_SORT_OPTIONS = [
 
 export type ProductSort = (typeof PRODUCT_SORT_OPTIONS)[number];
 
+/**
+ * Product lifecycle states. Only `published` products are visible on the
+ * storefront; the dashboard moves products between states with
+ * `products:publish` permission.
+ */
+export const PRODUCT_STATUSES = ["draft", "published", "archived"] as const;
+
+export type ProductStatus = (typeof PRODUCT_STATUSES)[number];
+
 /** Store currency — prices are stored as plain numbers in this currency. */
 export const CURRENCY = {
   code: "BDT",

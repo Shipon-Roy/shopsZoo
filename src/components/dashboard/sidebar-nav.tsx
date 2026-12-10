@@ -2,6 +2,7 @@
 
 import {
   BarChart3,
+  FolderTree,
   LayoutDashboard,
   Megaphone,
   Package,
@@ -10,6 +11,7 @@ import {
   ShieldCheck,
   ShoppingCart,
   Star,
+  Tag,
   Truck,
   Users,
 } from "lucide-react";
@@ -31,6 +33,8 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { href: "/dashboard", label: "Overview", module: null, icon: LayoutDashboard },
   { href: "/dashboard/products", label: "Products", module: "products", icon: Package },
+  { href: "/dashboard/categories", label: "Categories", module: "categories", icon: FolderTree },
+  { href: "/dashboard/brands", label: "Brands", module: "brands", icon: Tag },
   { href: "/dashboard/orders", label: "Orders", module: "orders", icon: ShoppingCart },
   { href: "/dashboard/customers", label: "Customers", module: "customers", icon: Users },
   { href: "/dashboard/coupons", label: "Coupons", module: "coupons", icon: Percent },
@@ -65,6 +69,10 @@ export function SidebarNav({ modules, variant = "vertical", onNavigate }: Sideba
     (item) => item.module === null || modules.includes(item.module),
   );
 
+  /** The Overview link must not light up for every nested dashboard URL. */
+  const isActive = (href: string) =>
+    pathname === href || (href !== "/dashboard" && pathname.startsWith(`${href}/`));
+
   if (variant === "horizontal") {
     return (
       <nav
@@ -72,7 +80,7 @@ export function SidebarNav({ modules, variant = "vertical", onNavigate }: Sideba
         className="flex gap-1 overflow-x-auto px-3 py-2"
       >
         {visible.map((item) => {
-          const active = pathname === item.href;
+          const active = isActive(item.href);
           return (
             <Link
               key={item.href}
@@ -98,7 +106,7 @@ export function SidebarNav({ modules, variant = "vertical", onNavigate }: Sideba
   return (
     <nav aria-label="Dashboard" className="flex flex-col gap-0.5 px-3">
       {visible.map((item) => {
-        const active = pathname === item.href;
+        const active = isActive(item.href);
         return (
           <Link
             key={item.href}

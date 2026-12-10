@@ -1,5 +1,7 @@
 import axios from "axios";
 
+import type { ApiSuccessResponse } from "@/types/api";
+
 /**
  * Shared Axios instance for client-side API calls.
  *
@@ -55,4 +57,31 @@ export function getApiFieldErrors(error: unknown): Record<string, string> {
   }
 
   return fieldErrors;
+}
+
+/**
+ * Extracts `data` from the standard success envelope.
+ *
+ * Route Handlers always answer `{ success: true, data }`, so every client
+ * call funnels through this instead of reaching into `response.data.data`
+ * at each call site.
+ */
+export function unwrap<T>(response: { data: ApiSuccessResponse<T> }): T {
+  return response.data.data;
+}
+
+/**
+ * Uploads a multipart body (product images).
+ *
+ * Deliberately *not* the shared `api` instance: that one defaults to
+ * `Content-Type: application/json`, and axios's request transformer
+ * JSON-serialises a `FormData` payload whenever that header is present —
+ * the file bytes would never reach the server. With no explicit content
+ * type the browser sets `multipart/form-data` itself, boundary included.
+ */
+export async function upload<T>(path: string, formData: FormData): Promise<T> {
+  const response = await axios.post<ApiSuccessResponse<T>>(`/api${path}`, formData, {
+    timeout: 60_000,
+  });
+  return response.data.data;
 }

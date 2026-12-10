@@ -1,0 +1,170 @@
+import { ArrowLeft } from "lucide-react";
+import Link from "next/link";
+import { notFound, redirect } from "next/navigation";
+import { Suspense } from "react";
+
+import { AccessDenied } from "@/components/dashboard/access-denied";
+import { DeleteAction } from "@/components/dashboard/delete-action";
+import { ImageManager } from "@/components/dashboard/image-manager";
+import { ProductForm } from "@/components/dashboard/product-form";
+import { ProductStatusControl } from "@/components/dashboard/product-status-control";
+import { Badge } from "@/components/ui/badge";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { checkModuleAccess } from "@/lib/auth/guards";
+import { hasPermission } from "@/lib/permissions";
+import { objectIdSchema } from "@/lib/validations/common";
+import {
+  getProductAdmin,
+  loadProductFormOptions,
+} from "@/services/product-admin.service";
+
+export const metadata = { title: "Edit product" };
+
+interface PageProps {
+  params: Promise<{ id: string }>;
+}
+
+export default function ProductDetailPage({ params }: PageProps) {
+  return (
+    <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}>
+      <ProductDetail params={params} />
+    </Suspense>
+  );
+}
+
+async function ProductDetail({ params }: PageProps) {
+  const access = await checkModuleAccess("products", "update");
+  if (access.status === "unauthenticated") redirect("/login");
+  if (access.status === "forbidden") {
+    return <AccessDenied module="products" action="update" />;
+  }
+
+  // Publishing is a separate capability from editing (see the status route).
+  const canPublish = hasPermission(
+    access.actor.role,
+    access.actor.permissions,
+    "products",
+    "publish",
+  );
+
+  const { id } = await params;
+  // A malformed id is a 404, not a database cast error.
+  if (!objectIdSchema.safeParse(id).success) notFound();
+
+  const [product, options] = await Promise.all([
+    getProductAdmin(id),
+    loadProductFormOptions(),
+  ]);
+  if (!product) notFound();
+
+  return (
+    <div className="space-y-4">
+      <div>
+        <Link
+          href="/dashboard/products"
+          className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+        >
+          <ArrowLeft className="size-4" data-slot="icon" />
+          All products
+        </Link>
+
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="text-2xl font-bold tracking-tight">{product.name}</h1>
+            <Badge variant="secondary">{product.status}</Badge>
+            {product.isFeatured ? <Badge>Featured</Badge> : null}
+          </div>
+          <DeleteAction
+            path={`/admin/products/${product.id}`}
+            confirmMessage={`Delete "${product.name}"? Its images are removed too. This cannot be undone.`}
+            redirect="/dashboard/products"
+          />
+        </div>
+        <p className="mt-1 break-all text-sm text-muted-foreground">
+          /{product.slug}
+          {product.sku ? ` · SKU ${product.sku}` : ""}
+        </p>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-3">
+        <div className="space-y-4 lg:col-span-2">
+          <Card>
+            <CardHeader>
+              <CardTitle>Product details</CardTitle>
+              <CardDescription>
+                Pricing, stock, categorisation and the storefront copy.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <ProductForm
+                mode="edit"
+                product={product}
+                categories={options.categories}
+                brands={options.brands}
+                canPublish={canPublish}
+              />
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardContent className="pt-6">
+              <ImageManager
+                productId={product.id}
+                images={product.images}
+                canEdit
+              />
+            </CardContent>
+          </Card>
+        </div>
+
+        <div className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle>Status</CardTitle>
+              <CardDescription>
+                Only published products appear on the storefront.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <ProductStatusControl
+                productId={product.id}
+                status={product.status}
+                canPublish={canPublish}
+              />
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Sales</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-2 text-sm">
+              <div className="flex justify-between gap-2">
+                <span className="text-muted-foreground">Units sold</span>
+                <span className="tabular-nums">{product.soldCount}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-muted-foreground">In stock</span>
+                <span className="tabular-nums">{product.stock}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-muted-foreground">Images</span>
+                <span className="tabular-nums">{product.images.length}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-muted-foreground">Last updated</span>
+                <span>{new Date(product.updatedAt).toLocaleString("en-GB")}</span>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
+}

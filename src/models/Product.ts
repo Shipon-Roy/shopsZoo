@@ -1,7 +1,10 @@
 import { Schema, model, models, type Model, type Types } from "mongoose";
 
-export const PRODUCT_STATUS = ["draft", "published", "archived"] as const;
-export type ProductStatus = (typeof PRODUCT_STATUS)[number];
+import { PRODUCT_STATUSES, type ProductStatus } from "@/config/constants";
+
+// Re-exported from config so the model, API schemas and UI share one list.
+export const PRODUCT_STATUS = PRODUCT_STATUSES;
+export type { ProductStatus };
 
 /**
  * A sellable product.
