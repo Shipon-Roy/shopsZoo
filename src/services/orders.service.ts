@@ -1,0 +1,507 @@
+import { Types } from "mongoose";
+
+import { type OrderStatus } from "@/config/constants";
+import type { AuthContext } from "@/lib/auth/guards";
+import { connectDB } from "@/lib/db";
+import { BadRequestError, ConflictError, NotFoundError } from "@/lib/errors/api-error";
+import { computeTotals } from "@/lib/orders/pricing";
+import { isCustomerCancellable } from "@/lib/orders/status";
+import { buildPaginationMeta } from "@/lib/utils/pagination";
+import { Cart } from "@/models/Cart";
+import { Counter } from "@/models/Counter";
+import { Order, type OrderItemSnapshot, type ShippingAddress } from "@/models/Order";
+import { Product } from "@/models/Product";
+import { ProductImage } from "@/models/ProductImage";
+import type { PaginationMeta } from "@/types/api";
+import type {
+  CreateOrderInput,
+  ListMyOrdersQuery,
+} from "@/lib/validations/order.schema";
+
+import { recordActivity } from "./activity-log.service";
+import { toImageDTO, type ProductImageDTO } from "./products.service";
+
+/**
+ * Customer order service (Phase 5 — cash on delivery).
+ *
+ * Placement is the money path, so every rule lives here, server-side:
+ *
+ * 1. only the signed-in user's cart is read;
+ * 2. prices and totals come from the live catalogue via `computeTotals()`
+ *    — the request body carries an address, never numbers;
+ * 3. stock is decremented atomically per line (`stock: { $gte: qty }`
+ *    guard) with a compensating rollback if any line fails, so two
+ *    concurrent checkouts can never oversell;
+ * 4. line items are snapshots (name/price/sku copied at placement), so
+ *    later catalogue edits never rewrite an order;
+ * 5. the cart is cleared only after the order document exists.
+ *
+ * No multi-document transactions are used (the deployment may be a
+ * standalone MongoDB); consistency is restored by explicit compensation
+ * instead — see the rollback paths below.
+ */
+
+export interface OrderItemView {
+  product: string;
+  name: string;
+  slug: string;
+  sku?: string;
+  price: number;
+  compareAtPrice?: number;
+  qty: number;
+  image: ProductImageDTO | null;
+}
+
+export interface OrderStatusEntryView {
+  status: string;
+  at: Date;
+  byName?: string;
+  note?: string;
+}
+
+export interface OrderSummaryView {
+  id: string;
+  orderNumber: string;
+  status: string;
+  paymentMethod: string;
+  total: number;
+  itemCount: number;
+  placedAt: Date;
+}
+
+export interface OrderDetailView extends OrderSummaryView {
+  subtotal: number;
+  shippingFee: number;
+  items: OrderItemView[];
+  shippingAddress: ShippingAddress;
+  note?: string;
+  statusHistory: OrderStatusEntryView[];
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface OrderListResult {
+  items: OrderSummaryView[];
+  meta: PaginationMeta;
+}
+
+/* ------------------------------------------------------------------ */
+/* Views                                                               */
+/* ------------------------------------------------------------------ */
+
+/** Resolves snapshot image ids against the image collection (best-effort). */
+async function hydrateItems(items: OrderItemSnapshot[]): Promise<OrderItemView[]> {
+  const imageIds = items
+    .map((item) => item.imageId)
+    .filter((id): id is Types.ObjectId => Boolean(id));
+
+  const images =
+    imageIds.length > 0
+      ? await ProductImage.find({ _id: { $in: imageIds } }).lean()
+      : [];
+
+  const byId = new Map(images.map((image) => [image._id.toString(), toImageDTO(image)]));
+
+  return items.map((item) => ({
+    product: item.product.toString(),
+    name: item.name,
+    slug: item.slug,
+    sku: item.sku,
+    price: item.price,
+    compareAtPrice: item.compareAtPrice,
+    qty: item.qty,
+    image: item.imageId ? byId.get(item.imageId.toString()) ?? null : null,
+  }));
+}
+
+function toSummary(doc: {
+  _id: { toString(): string };
+  orderNumber: string;
+  status: string;
+  paymentMethod: string;
+  total: number;
+  items: readonly unknown[];
+  placedAt: Date;
+}): OrderSummaryView {
+  return {
+    id: doc._id.toString(),
+    orderNumber: doc.orderNumber,
+    status: doc.status,
+    paymentMethod: doc.paymentMethod,
+    total: doc.total,
+    itemCount: doc.items.length,
+    placedAt: doc.placedAt,
+  };
+}
+
+async function toDetail(
+  doc: {
+    _id: { toString(): string };
+    orderNumber: string;
+    status: string;
+    paymentMethod: string;
+    subtotal: number;
+    shippingFee: number;
+    total: number;
+    items: OrderItemSnapshot[];
+    shippingAddress: ShippingAddress;
+    note?: string;
+    statusHistory: { status: string; at: Date; byName?: string; note?: string }[];
+    placedAt: Date;
+    createdAt: Date;
+    updatedAt: Date;
+  },
+): Promise<OrderDetailView> {
+  return {
+    ...toSummary(doc),
+    subtotal: doc.subtotal,
+    shippingFee: doc.shippingFee,
+    items: await hydrateItems(doc.items),
+    shippingAddress: doc.shippingAddress,
+    note: doc.note,
+    statusHistory: doc.statusHistory.map((entry) => ({
+      status: entry.status,
+      at: entry.at,
+      byName: entry.byName,
+      note: entry.note,
+    })),
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Order numbers                                                        */
+/* ------------------------------------------------------------------ */
+
+/** Allocates the next `SZ-000123` id with a race-free `$inc`. */
+async function nextOrderNumber(): Promise<string> {
+  const counter = await Counter.findOneAndUpdate(
+    { _id: "order" },
+    { $inc: { seq: 1 } },
+    { returnDocument: "after", upsert: true },
+  );
+
+  const seq = counter?.seq ?? 1;
+  return `SZ-${String(seq).padStart(6, "0")}`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Placement                                                            */
+/* ------------------------------------------------------------------ */
+
+interface StockReservation {
+  id: Types.ObjectId;
+  qty: number;
+}
+
+/** Puts back stock/soldCount for lines already decremented. */
+async function releaseStock(reservations: StockReservation[]): Promise<void> {
+  for (const { id, qty } of reservations) {
+    await Product.updateOne(
+      { _id: id },
+      { $inc: { stock: qty, soldCount: -qty } },
+    ).catch(() => undefined);
+    // soldCount must never go negative (e.g. after an odd history).
+    await Product.updateOne(
+      { _id: id, soldCount: { $lt: 0 } },
+      { $set: { soldCount: 0 } },
+    ).catch(() => undefined);
+  }
+}
+
+/**
+ * Places an order from the user's cart.
+ *
+ * @param actor the signed-in customer (from `requireAuth()`).
+ * @throws BadRequestError when the cart is empty or nothing is purchasable.
+ * @throws ConflictError when stock cannot cover a line.
+ */
+export async function placeOrder(
+  actor: AuthContext,
+  input: CreateOrderInput,
+  meta: { ip?: string; userAgent?: string } = {},
+): Promise<OrderDetailView> {
+  await connectDB();
+
+  const cart = await Cart.findOne({ ownerKind: "user", ownerKey: actor.id }).lean();
+  if (!cart || cart.items.length === 0) {
+    throw new BadRequestError("Your cart is empty");
+  }
+
+  const productIds = cart.items.map((item) => item.product.toString());
+  const products = await Product.find({ _id: { $in: productIds } })
+    .select("name slug sku price compareAtPrice stock status")
+    .lean();
+  const byId = new Map(products.map((doc) => [doc._id.toString(), doc]));
+
+  // Build the billable lines: published products only, stock-checked.
+  const lines: { item: (typeof cart.items)[number]; product: (typeof products)[number] }[] = [];
+  for (const item of cart.items) {
+    const product = byId.get(item.product.toString());
+    if (!product || product.status !== "published") continue;
+
+    if (product.stock < item.qty) {
+      throw new ConflictError(
+        `Not enough stock for "${product.name}" — only ${product.stock} left`,
+      );
+    }
+    lines.push({ item, product });
+  }
+
+  if (lines.length === 0) {
+    throw new BadRequestError("None of the items in your cart are available");
+  }
+
+  // Totals are computed here — the body's numbers were never trusted.
+  const totals = computeTotals(
+    lines.map(({ item, product }) => ({ price: product.price, qty: item.qty })),
+  );
+
+  const orderNumber = await nextOrderNumber();
+
+  // First gallery image per product, snapshotted onto the line.
+  const images = await ProductImage.find({ product: { $in: productIds } })
+    .select("product alt width height")
+    .sort({ product: 1, sortOrder: 1 })
+    .lean();
+  const firstImageByProduct = new Map<string, (typeof images)[number]>();
+  for (const image of images) {
+    const key = image.product.toString();
+    if (!firstImageByProduct.has(key)) firstImageByProduct.set(key, image);
+  }
+
+  const items: OrderItemSnapshot[] = lines.map(({ item, product }) => {
+    const image = firstImageByProduct.get(product._id.toString());
+    return {
+      product: product._id,
+      name: product.name,
+      slug: product.slug,
+      sku: product.sku,
+      price: product.price,
+      compareAtPrice: product.compareAtPrice,
+      qty: item.qty,
+      imageId: image?._id,
+    };
+  });
+
+  /* --- stock: atomic decrement per line, with rollback -------------- */
+  const reservations: StockReservation[] = [];
+  let cartCleared = false;
+  let order;
+  try {
+    for (const { item, product } of lines) {
+      const result = await Product.updateOne(
+        { _id: product._id, stock: { $gte: item.qty } },
+        { $inc: { stock: -item.qty, soldCount: item.qty } },
+      );
+      if (result.modifiedCount === 0) {
+        throw new ConflictError(
+          `Not enough stock for "${product.name}" — someone else got the last units`,
+        );
+      }
+      reservations.push({ id: product._id, qty: item.qty });
+    }
+
+    /* --- cart cleared only after stock is secured ------------------- */
+    const cleared = await Cart.updateOne(
+      { _id: cart._id },
+      { $set: { items: [] } },
+    );
+    if (cleared.modifiedCount === 0) {
+      throw new ConflictError("Could not finalize your cart, please try again");
+    }
+    cartCleared = true;
+
+    /* --- order document --------------------------------------------- */
+    order = await Order.create({
+      orderNumber,
+      user: new Types.ObjectId(actor.id),
+      items,
+      subtotal: totals.subtotal,
+      shippingFee: totals.shippingFee,
+      total: totals.total,
+      paymentMethod: input.paymentMethod,
+      status: "pending",
+      shippingAddress: input.shippingAddress,
+      note: input.note,
+      statusHistory: [
+        {
+          status: "pending",
+          at: new Date(),
+          by: new Types.ObjectId(actor.id),
+          byName: actor.name,
+        },
+      ],
+    });
+
+    await recordActivity({
+      actor: actor.id,
+      actorRole: actor.role,
+      action: "created",
+      module: "orders",
+      targetId: order._id.toString(),
+      targetModel: "Order",
+      description: `Placed order ${order.orderNumber} (COD, ৳${totals.total})`,
+      metadata: {
+        orderNumber: order.orderNumber,
+        total: totals.total,
+        itemCount: items.length,
+      },
+      ...meta,
+    });
+  } catch (error) {
+    // Compensation: put back every line already decremented, and restore
+    // the cart if it had been emptied — a failed placement leaves no trace.
+    await releaseStock(reservations);
+    if (cartCleared) {
+      await Cart.updateOne({ _id: cart._id }, { $set: { items: cart.items } });
+    }
+    throw error;
+  }
+
+  // View building happens after the compensation window: a hydration
+  // hiccup must never restock an order that actually exists.
+  return toDetail(order);
+}
+
+/* ------------------------------------------------------------------ */
+/* Reads                                                                */
+/* ------------------------------------------------------------------ */
+
+/** Paginated history for one customer, newest first. */
+export async function listCustomerOrders(
+  userId: string,
+  query: ListMyOrdersQuery,
+): Promise<OrderListResult> {
+  await connectDB();
+
+  const filter = { user: userId };
+  const [docs, total] = await Promise.all([
+    Order.find(filter)
+      .sort({ placedAt: -1 })
+      .skip((query.page - 1) * query.limit)
+      .limit(query.limit)
+      .lean(),
+    Order.countDocuments(filter),
+  ]);
+
+  return {
+    items: docs.map(toSummary),
+    meta: buildPaginationMeta(query.page, query.limit, total),
+  };
+}
+
+/** One order owned by `userId` (404 for other people's orders — no leak). */
+export async function getCustomerOrder(
+  userId: string,
+  orderId: string,
+): Promise<OrderDetailView> {
+  await connectDB();
+
+  const doc = await Order.findOne({ _id: orderId, user: userId }).lean();
+  if (!doc) throw new NotFoundError("Order");
+
+  return toDetail(doc);
+}
+
+/** Lookup by human-readable number (confirmation page `/orders/SZ-…`). */
+export async function getCustomerOrderByNumber(
+  userId: string,
+  orderNumber: string,
+): Promise<OrderDetailView> {
+  await connectDB();
+
+  const doc = await Order.findOne({
+    orderNumber: orderNumber.toUpperCase(),
+    user: userId,
+  }).lean();
+  if (!doc) throw new NotFoundError("Order");
+
+  return toDetail(doc);
+}
+
+/* ------------------------------------------------------------------ */
+/* Customer cancellation                                                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Cancels the customer's own order while it is still `pending`.
+ *
+ * The transition is applied with a conditional update
+ * (`status: "pending"` in the filter), so two concurrent cancels cannot
+ * double-restock: only the winner of the race touches stock.
+ */
+export async function cancelOrder(
+  actor: AuthContext,
+  orderId: string,
+  meta: { ip?: string; userAgent?: string } = {},
+): Promise<OrderDetailView> {
+  await connectDB();
+
+  const existing = await Order.findOne({ _id: orderId, user: actor.id }).lean();
+  if (!existing) throw new NotFoundError("Order");
+
+  // The schema enum guarantees the stored value is a known status; the
+  // cast narrows `string` → `OrderStatus` for the state machine.
+  if (!isCustomerCancellable(existing.status as OrderStatus)) {
+    throw new ConflictError(
+      "Only pending orders can be cancelled — contact support for help with this order",
+    );
+  }
+
+  const now = new Date();
+  const updated = await Order.findOneAndUpdate(
+    { _id: orderId, user: actor.id, status: "pending" },
+    {
+      $set: { status: "cancelled" },
+      $push: {
+        statusHistory: {
+          status: "cancelled",
+          at: now,
+          by: new Types.ObjectId(actor.id),
+          byName: actor.name,
+          note: "Cancelled by customer",
+        },
+      },
+    },
+    { returnDocument: "after" },
+  );
+
+  if (!updated) {
+    // Lost the race to a concurrent cancel or an admin transition.
+    const fresh = await Order.findOne({ _id: orderId, user: actor.id }).lean();
+    if (!fresh) throw new NotFoundError("Order");
+    throw new ConflictError("This order can no longer be cancelled");
+  }
+
+  // Restock: reverse the placement decrements (best-effort — the product
+  // may have been deleted since, which simply matches nothing).
+  for (const item of updated.items) {
+    await Product.updateOne({ _id: item.product }, { $inc: { stock: item.qty } });
+    const dec = await Product.updateOne(
+      { _id: item.product, soldCount: { $gte: item.qty } },
+      { $inc: { soldCount: -item.qty } },
+    );
+    if (dec.modifiedCount === 0) {
+      await Product.updateOne(
+        { _id: item.product, soldCount: { $lt: item.qty } },
+        { $set: { soldCount: 0 } },
+      );
+    }
+  }
+
+  await recordActivity({
+    actor: actor.id,
+    actorRole: actor.role,
+    action: "status_changed",
+    module: "orders",
+    targetId: updated._id.toString(),
+    targetModel: "Order",
+    description: `Customer cancelled order ${updated.orderNumber}`,
+    metadata: { from: "pending", to: "cancelled", by: "customer" },
+    ...meta,
+  });
+
+  return toDetail(updated);
+}

@@ -21,6 +21,7 @@ import type {
 import type { PaginationMeta } from "@/types/api";
 
 import { recordActivity } from "./activity-log.service";
+import { purgeProductFromCarts } from "./cart.service";
 import {
   toImageDTO,
   type ProductImageDTO,
@@ -509,6 +510,13 @@ export async function deleteProduct(
     (result) => result.deletedCount,
   );
   await Product.deleteOne({ _id: id });
+
+  // Fire-and-forget: a deleted product must not linger in anyone's cart.
+  // (A *status* change needs no purge — hydration flags unpublished
+  // lines as unavailable instead of dropping them silently.)
+  void purgeProductFromCarts(id).catch((error: unknown) => {
+    console.error("[cart] Failed to purge deleted product from carts:", error);
+  });
 
   await recordActivity({
     actor: actor.id,

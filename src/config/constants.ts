@@ -50,3 +50,46 @@ export const CURRENCY = {
 
 /** Storefront listing page size (kept below MAX_LIMIT on purpose). */
 export const STOREFRONT_PAGE_SIZE = 12;
+
+/**
+ * Checkout shipping (Phase 5): a flat fee, waived above an order subtotal.
+ *
+ * Phase 6 replaces this with real courier quotes (adapter pattern); the
+ * value is centralised here so pricing code and the checkout summary
+ * read exactly one source of truth.
+ */
+export const SHIPPING = {
+  FEE: 60,
+  FREE_OVER: 5000,
+} as const;
+
+/** Cart line quantity bounds — enforced by schema and by the service. */
+export const CART_LIMITS = {
+  MIN_QTY: 1,
+  MAX_QTY: 99,
+} as const;
+
+/**
+ * Order lifecycle. `pending` is placed-but-unconfirmed; `delivered` and
+ * `cancelled` are terminal. Allowed transitions live in
+ * `src/lib/orders/status.ts` so both the API and the UI share one map.
+ */
+export const ORDER_STATUSES = [
+  "pending",
+  "confirmed",
+  "processing",
+  "shipped",
+  "delivered",
+  "cancelled",
+] as const;
+
+export type OrderStatus = (typeof ORDER_STATUSES)[number];
+
+/**
+ * Payment methods accepted at checkout. Only cash-on-delivery exists
+ * today; the enum is the extension point for gateway adapters (the
+ * standalone gateways are excluded by design — see README).
+ */
+export const PAYMENT_METHODS = ["cod"] as const;
+
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number];

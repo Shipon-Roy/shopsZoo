@@ -1,0 +1,170 @@
+import { Schema, model, models, type Model, type Types } from "mongoose";
+
+import { ORDER_STATUSES, PAYMENT_METHODS } from "@/config/constants";
+
+/**
+ * A placed order (Phase 5 — cash on delivery).
+ *
+ * Line items are *snapshots*: name, slug, SKU and price are copied from
+ * the product at placement time so a later price edit or a product
+ * deletion can never rewrite history. `product` stays as a reference for
+ * linkage (image URL, stock bookkeeping) but nothing on this document
+ * re-reads live pricing.
+ *
+ * All money fields (`subtotal`, `shippingFee`, `total`) are computed
+ * server-side by `computeTotals()` — the request body never carries them.
+ */
+export interface OrderItemSnapshot {
+  product: Types.ObjectId;
+  name: string;
+  slug: string;
+  sku?: string;
+  /** Unit price paid, in store currency. */
+  price: number;
+  /** Original price at placement (for strikethrough), when it existed. */
+  compareAtPrice?: number;
+  qty: number;
+  /** First gallery image at placement — powers `/api/images/...`. */
+  imageId?: Types.ObjectId;
+}
+
+export interface ShippingAddress {
+  fullName: string;
+  phone: string;
+  addressLine1: string;
+  addressLine2?: string;
+  city: string;
+  postalCode?: string;
+  country: string;
+}
+
+export interface OrderStatusEntry {
+  _id: Types.ObjectId;
+  status: string;
+  at: Date;
+  /** User id who applied the transition (the customer for `pending`). */
+  by?: Types.ObjectId;
+  byName?: string;
+  note?: string;
+}
+
+export interface OrderSchemaType {
+  _id: Types.ObjectId;
+  orderNumber: string;
+  user: Types.ObjectId;
+  items: OrderItemSnapshot[];
+  subtotal: number;
+  shippingFee: number;
+  total: number;
+  paymentMethod: string;
+  status: string;
+  shippingAddress: ShippingAddress;
+  note?: string;
+  statusHistory: OrderStatusEntry[];
+  placedAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const OrderItemSchema = new Schema<OrderItemSnapshot>(
+  {
+    product: { type: Schema.Types.ObjectId, ref: "Product", required: true },
+    name: { type: String, required: true, maxlength: 200 },
+    slug: { type: String, required: true, maxlength: 220 },
+    sku: { type: String, maxlength: 64 },
+    price: { type: Number, required: true, min: 0 },
+    compareAtPrice: { type: Number, min: 0 },
+    qty: { type: Number, required: true, min: 1 },
+    imageId: { type: Schema.Types.ObjectId },
+  },
+  { _id: false },
+);
+
+const ShippingAddressSchema = new Schema<ShippingAddress>(
+  {
+    fullName: { type: String, required: true, trim: true, maxlength: 80 },
+    phone: { type: String, required: true, trim: true, maxlength: 20 },
+    addressLine1: { type: String, required: true, trim: true, maxlength: 200 },
+    addressLine2: { type: String, trim: true, maxlength: 200 },
+    city: { type: String, required: true, trim: true, maxlength: 80 },
+    postalCode: { type: String, trim: true, maxlength: 12 },
+    country: { type: String, required: true, trim: true, maxlength: 60 },
+  },
+  { _id: false },
+);
+
+const StatusEntrySchema = new Schema<OrderStatusEntry>(
+  {
+    status: { type: String, required: true, enum: ORDER_STATUSES },
+    at: { type: Date, required: true },
+    by: { type: Schema.Types.ObjectId, ref: "User" },
+    byName: { type: String, maxlength: 80 },
+    note: { type: String, trim: true, maxlength: 500 },
+  },
+  { _id: true },
+);
+
+const OrderSchema = new Schema<OrderSchemaType>(
+  {
+    orderNumber: {
+      type: String,
+      required: true,
+      unique: true,
+      maxlength: 20,
+    },
+    user: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+    items: {
+      type: [OrderItemSchema],
+      required: true,
+      validate: {
+        validator: (items: OrderItemSnapshot[]) => items.length > 0,
+        message: "An order must contain at least one item",
+      },
+    },
+    subtotal: { type: Number, required: true, min: 0 },
+    shippingFee: { type: Number, required: true, min: 0 },
+    total: { type: Number, required: true, min: 0 },
+    paymentMethod: {
+      type: String,
+      enum: PAYMENT_METHODS,
+      default: "cod",
+    },
+    status: {
+      type: String,
+      enum: ORDER_STATUSES,
+      default: "pending",
+    },
+    shippingAddress: {
+      type: ShippingAddressSchema,
+      required: true,
+    },
+    note: { type: String, trim: true, maxlength: 500 },
+    statusHistory: {
+      type: [StatusEntrySchema],
+      default: [],
+    },
+    placedAt: {
+      type: Date,
+      default: () => new Date(),
+    },
+  },
+  {
+    timestamps: true,
+    versionKey: false,
+  },
+);
+
+OrderSchema.index({ user: 1, placedAt: -1 });
+OrderSchema.index({ status: 1, placedAt: -1 });
+OrderSchema.index({ placedAt: -1 });
+// Order-number search (admin list `?q=`) is covered by the path-level
+// `unique: true` index on `orderNumber` — do not declare it twice.
+
+export type OrderDoc = OrderSchemaType;
+
+export const Order: Model<OrderSchemaType> =
+  models.Order ?? model<OrderSchemaType>("Order", OrderSchema);
