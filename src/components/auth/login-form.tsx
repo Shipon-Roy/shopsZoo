@@ -20,9 +20,21 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { APP_NAME } from "@/config/constants";
+import { sanitizeNextPath } from "@/lib/utils/redirect";
 import { loginSchema, type LoginInput } from "@/lib/validations/auth.schema";
 
 async function resolvePostLoginPath(): Promise<string> {
+  // A validated `?next=` (e.g. /login?next=/checkout) wins over the
+  // role-based default. Read from the URL at submit time so the page
+  // itself never needs request-time data.
+  try {
+    const raw = new URLSearchParams(window.location.search).get("next");
+    const target = sanitizeNextPath(raw);
+    if (target) return target;
+  } catch {
+    // No window / unparsable URL — fall through to the default.
+  }
+
   try {
     const response = await fetch("/api/auth/session");
     const session: { user?: { role?: string } } = await response.json();

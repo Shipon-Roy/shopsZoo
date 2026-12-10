@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Suspense } from "react";
 
 import { AccountArea } from "@/components/store/account-area";
+import { CartBadge } from "@/components/store/cart-badge";
 import { CategoryNav } from "@/components/store/category-nav";
 import { SearchForm } from "@/components/store/search-form";
 import { APP_NAME } from "@/config/constants";
@@ -27,7 +28,17 @@ export function SiteHeader() {
 
         <SearchForm />
 
-        <div className="ml-auto flex shrink-0 items-center">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          <Suspense
+            fallback={
+              <div
+                className="h-9 w-9 animate-pulse rounded-md bg-muted"
+                aria-hidden="true"
+              />
+            }
+          >
+            <CartBadge />
+          </Suspense>
           <Suspense
             fallback={
               <div

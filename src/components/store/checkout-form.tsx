@@ -1,0 +1,317 @@
+"use client";
+
+import { useState } from "react";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { CircleCheck, Loader2, ShieldCheck } from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useForm } from "react-hook-form";
+import { z } from "zod";
+
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { api, getApiErrorMessage, unwrap } from "@/lib/utils/api-client";
+import { formatPrice } from "@/lib/utils/format";
+import { shippingAddressSchema } from "@/lib/validations/order.schema";
+import type { CartView } from "@/services/cart.service";
+import type { OrderDetailView } from "@/services/orders.service";
+import type { ApiSuccessResponse } from "@/types/api";
+
+/**
+ * Checkout form (cash on delivery only).
+ *
+ * The form collects the shipping address and an optional note — never
+ * money: totals are rendered from the server-computed cart and the
+ * server recomputes everything again inside `placeOrder()`. On success
+ * we land on the order confirmation page (`/orders/SZ-…`).
+ */
+
+const checkoutFormSchema = shippingAddressSchema.extend({
+  note: z.string().trim().max(500, "Note is too long").optional(),
+});
+
+type CheckoutFormValues = z.input<typeof checkoutFormSchema>;
+type CheckoutFormOutput = z.output<typeof checkoutFormSchema>;
+
+export function CheckoutForm({
+  cart,
+  customer,
+}: {
+  cart: CartView;
+  customer: { name: string; email: string };
+}) {
+  const router = useRouter();
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const {
+    register,
+    handleSubmit,
+    formState: { errors, isSubmitting },
+  } = useForm<CheckoutFormValues, unknown, CheckoutFormOutput>({
+    resolver: zodResolver(checkoutFormSchema),
+    defaultValues: {
+      fullName: customer.name,
+      phone: "",
+      addressLine1: "",
+      addressLine2: "",
+      city: "",
+      postalCode: "",
+      country: "Bangladesh",
+      note: "",
+    },
+  });
+
+  const billable = cart.items.filter((item) => item.available);
+  const canOrder = billable.length > 0;
+
+  async function onSubmit(values: CheckoutFormOutput) {
+    setFormError(null);
+
+    try {
+      const { note, ...address } = values;
+      const response = await api.post<ApiSuccessResponse<OrderDetailView>>(
+        "/orders",
+        {
+          shippingAddress: address,
+          paymentMethod: "cod",
+          ...(note ? { note } : {}),
+        },
+      );
+      const order = unwrap(response);
+      router.push(`/orders/${order.orderNumber}`);
+      router.refresh();
+    } catch (error) {
+      setFormError(getApiErrorMessage(error));
+    }
+  }
+
+  return (
+    <form onSubmit={handleSubmit(onSubmit)} noValidate className="grid gap-6 lg:grid-cols-3">
+      {/* --- shipping form ------------------------------------------ */}
+      <div className="space-y-6 lg:col-span-2">
+        {formError ? (
+          <div
+            role="alert"
+            className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+          >
+            {formError}
+          </div>
+        ) : null}
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-lg">Shipping address</CardTitle>
+            <CardDescription>Where should we deliver this order?</CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label htmlFor="fullName">Full name</Label>
+              <Input
+                id="fullName"
+                autoComplete="name"
+                placeholder="Rahim Uddin"
+                aria-invalid={!!errors.fullName}
+                {...register("fullName")}
+              />
+              {errors.fullName ? (
+                <p className="text-xs text-destructive">{errors.fullName.message}</p>
+              ) : null}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="phone">Phone</Label>
+              <Input
+                id="phone"
+                type="tel"
+                autoComplete="tel"
+                placeholder="01712-345678"
+                aria-invalid={!!errors.phone}
+                {...register("phone")}
+              />
+              {errors.phone ? (
+                <p className="text-xs text-destructive">{errors.phone.message}</p>
+              ) : null}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="city">City</Label>
+              <Input
+                id="city"
+                autoComplete="address-level2"
+                placeholder="Dhaka"
+                aria-invalid={!!errors.city}
+                {...register("city")}
+              />
+              {errors.city ? (
+                <p className="text-xs text-destructive">{errors.city.message}</p>
+              ) : null}
+            </div>
+
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label htmlFor="addressLine1">Street address</Label>
+              <Input
+                id="addressLine1"
+                autoComplete="address-line1"
+                placeholder="House 12, Road 5, Green Road"
+                aria-invalid={!!errors.addressLine1}
+                {...register("addressLine1")}
+              />
+              {errors.addressLine1 ? (
+                <p className="text-xs text-destructive">{errors.addressLine1.message}</p>
+              ) : null}
+            </div>
+
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label htmlFor="addressLine2">Apartment, suite, etc. (optional)</Label>
+              <Input
+                id="addressLine2"
+                autoComplete="address-line2"
+                placeholder="Flat B, 3rd floor"
+                {...register("addressLine2")}
+              />
+              {errors.addressLine2 ? (
+                <p className="text-xs text-destructive">{errors.addressLine2.message}</p>
+              ) : null}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="postalCode">Postal code (optional)</Label>
+              <Input
+                id="postalCode"
+                autoComplete="postal-code"
+                placeholder="1207"
+                {...register("postalCode")}
+              />
+              {errors.postalCode ? (
+                <p className="text-xs text-destructive">{errors.postalCode.message}</p>
+              ) : null}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="country">Country</Label>
+              <Input
+                id="country"
+                autoComplete="country-name"
+                aria-invalid={!!errors.country}
+                {...register("country")}
+              />
+              {errors.country ? (
+                <p className="text-xs text-destructive">{errors.country.message}</p>
+              ) : null}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-lg">Payment</CardTitle>
+            <CardDescription>How would you like to pay?</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex items-start gap-3 rounded-md border border-primary/40 bg-primary/5 p-3">
+              <CircleCheck
+                className="mt-0.5 size-5 shrink-0 text-primary"
+                aria-hidden="true"
+              />
+              <div>
+                <p className="text-sm font-medium">Cash on Delivery</p>
+                <p className="text-xs text-muted-foreground">
+                  Pay in cash when your order arrives at your door.
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="note">Order note (optional)</Label>
+              <Textarea
+                id="note"
+                rows={3}
+                placeholder="Delivery instructions, gate code, best time to call…"
+                {...register("note")}
+              />
+              {errors.note ? (
+                <p className="text-xs text-destructive">{errors.note.message}</p>
+              ) : null}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* --- summary ------------------------------------------------- */}
+      <aside className="h-fit space-y-4 rounded-lg border p-4 lg:sticky lg:top-24">
+        <h2 className="text-base font-semibold">Your order</h2>
+
+        <ul className="space-y-3">
+          {billable.map((line) => (
+            <li key={line.id} className="flex items-start justify-between gap-3 text-sm">
+              <span className="min-w-0">
+                <span className="block truncate font-medium">{line.name}</span>
+                <span className="text-xs text-muted-foreground">Qty {line.qty}</span>
+              </span>
+              <span className="shrink-0 tabular-nums">{formatPrice(line.lineTotal)}</span>
+            </li>
+          ))}
+        </ul>
+
+        {cart.hasUnavailable ? (
+          <p className="rounded-md border border-amber-600/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
+            Unavailable items are excluded from this order.
+          </p>
+        ) : null}
+
+        <dl className="space-y-2 border-t pt-3 text-sm">
+          <div className="flex justify-between">
+            <dt className="text-muted-foreground">Subtotal</dt>
+            <dd className="tabular-nums">{formatPrice(cart.totals.subtotal)}</dd>
+          </div>
+          <div className="flex justify-between">
+            <dt className="text-muted-foreground">Shipping</dt>
+            <dd className="tabular-nums">
+              {cart.totals.shippingFee === 0 ? (
+                <span className="text-emerald-700 dark:text-emerald-400">Free</span>
+              ) : (
+                formatPrice(cart.totals.shippingFee)
+              )}
+            </dd>
+          </div>
+          <div className="flex justify-between border-t pt-2 text-base font-semibold">
+            <dt>Total</dt>
+            <dd className="tabular-nums">{formatPrice(cart.totals.total)}</dd>
+          </div>
+        </dl>
+
+        {!canOrder ? (
+          <p
+            role="alert"
+            className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          >
+            None of the items in your cart are available — remove them from the
+            cart first.
+          </p>
+        ) : null}
+
+        <Button type="submit" size="lg" className="w-full" disabled={isSubmitting || !canOrder}>
+          {isSubmitting ? (
+            <Loader2 className="size-4 animate-spin" data-slot="icon" />
+          ) : (
+            <ShieldCheck className="size-4" data-slot="icon" />
+          )}
+          {isSubmitting ? "Placing order…" : "Place order"}
+        </Button>
+
+        <Button asChild type="button" variant="ghost" className="w-full">
+          <Link href="/cart">Back to cart</Link>
+        </Button>
+      </aside>
+    </form>
+  );
+}

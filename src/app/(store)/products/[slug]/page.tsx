@@ -6,6 +6,7 @@ import { cache } from "react";
 import { Price } from "@/components/store/price";
 import { ProductGallery } from "@/components/store/product-gallery";
 import { ProductGrid } from "@/components/store/product-grid";
+import { PurchaseActions } from "@/components/store/purchase-actions";
 import { RatingStars } from "@/components/store/rating-stars";
 import { StockBadge } from "@/components/store/stock-badge";
 import { getProductBySlug, getRelatedProducts } from "@/services/products.service";
@@ -184,6 +185,15 @@ export default async function ProductPage({ params }: PageProps) {
           {product.sku ? (
             <p className="text-xs text-muted-foreground">SKU: {product.sku}</p>
           ) : null}
+
+          <PurchaseActions
+            product={{
+              id: product.id,
+              name: product.name,
+              slug: product.slug,
+              stock: product.stock,
+            }}
+          />
 
           <p className="text-sm leading-relaxed text-muted-foreground">
             {product.description}

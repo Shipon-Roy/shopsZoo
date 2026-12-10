@@ -7,6 +7,11 @@ export const metadata: Metadata = {
   description: "Sign in to your ShopsZoo account",
 };
 
+/**
+ * Sign-in page. Stays fully static: the `?next=` return target is read
+ * from the URL inside the form at submit time (validated by
+ * `sanitizeNextPath`), so no request-time data touches the shell.
+ */
 export default function LoginPage() {
   return <LoginForm />;
 }
