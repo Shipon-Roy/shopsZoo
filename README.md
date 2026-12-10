@@ -78,10 +78,13 @@ All secrets live in `.env.local` (git-ignored). `.env.example` documents the key
 src/
 ├── app/
 │   ├── (auth)/           # Login / register pages          [Phase 2 ✅]
-│   ├── (store)/          # Storefront shell, home, listing, PDP, collections [Phase 3 ✅]
-│   ├── dashboard/        # Admin shell + product/taxonomy modules  [Phase 2 ✅, Phase 4 ✅]
+│   ├── (store)/          # Storefront: home, listing, PDP, collections, cart, checkout, orders [Phase 3 ✅, Phase 5 ✅]
+│   ├── dashboard/        # Admin shell + product/taxonomy/orders modules  [Phase 2 ✅, Phase 4 ✅, Phase 5 ✅]
 │   └── api/              # Route Handlers (thin; logic lives in services)
-│       ├── admin/        # Permission-guarded CRUD (products, categories, brands, images)
+│       ├── admin/        # Permission-guarded CRUD (products, categories, brands, images, orders)
+│       ├── cart/         # Guest + signed-in shopping cart
+│       ├── wishlist/     # Saved products (auth only)
+│       ├── orders/       # Customer order history / placement / cancel
 │       ├── products/     # Public catalogue + product detail
 │       ├── categories/   # Public category list
 │       ├── brands/       # Public brand list
@@ -91,11 +94,13 @@ src/
 │   ├── db/               # Cached Mongoose connection
 │   ├── errors/           # ApiError + centralized route handler wrapper
 │   ├── auth/             # Auth.js config, session, server-side guards
+│   ├── cart/             # Guest cookie plumbing (sz_guest)
 │   ├── catalog/          # Pure product filter/sort builders
+│   ├── orders/           # Pricing (computeTotals) + status state machine
 │   ├── permissions/      # RBAC contract + assignability catalog
 │   ├── validations/      # Shared Zod schemas
-│   └── utils/            # cn, api-response, pagination, rate-limit, slug, format, query
-├── models/               # User, Role, Permission, ActivityLog, Category, Brand, Product, ProductImage
+│   └── utils/            # cn, api-response, pagination, rate-limit, slug, format, query, redirect
+├── models/               # User, Role, Permission, ActivityLog, Category, Brand, Product, ProductImage, Cart, WishlistItem, Order, Counter
 ├── services/             # Business logic used by route handlers
 ├── hooks/                # Client hooks
 ├── types/                # Shared TypeScript types (incl. next-auth augmentation)
@@ -157,6 +162,36 @@ scripts/                  # seed-super-admin, seed-catalog, load-env, PNG genera
 | `GET /api/admin/brands` · `POST` | List / create |
 | `PATCH /api/admin/brands/[id]` · `DELETE` | Update / delete (409 while referenced) |
 
+## Shopping & orders (Phase 5)
+
+- **Guest cart** — an anonymous visitor gets a random UUID in an httpOnly `sz_guest` cookie (1 year, same-site lax) on the first cart mutation; the cookie only ever addresses a `carts` document (`ownerKind: "guest"`), never grants privileges. On the first *authenticated* cart access the guest cart is merged into the user's cart (line `_id`s preserved), the cookie is cleared, and a fresh guest cart is only minted on a later mutation.
+- **Hydrated cart** — `Cart` stores product references + quantities only; every read re-hydrates live catalogue data and reports `available` / `stockLimited` / `maxQty` per line, so a product that went offline or sold out is flagged immediately. Totals are always computed server-side (`computeTotals()` in `src/lib/orders/pricing.ts`, float-safe 2dp); request bodies never carry money.
+- **Checkout** — sign-in required, **cash on delivery only**, flat shipping ৳60, free over ৳5,000 (`SHIPPING` in `src/config/constants.ts`). Placing an order decrements stock atomically (`stock: { $gte: qty }` guard, compensating restock on failure), snapshots line items (name/slug/sku/price), clears the cart and answers `201` — the client then redirects to `/orders/[orderNumber]`. Order numbers are `SZ-000123` via a `Counter` document.
+- **Order lifecycle** — `pending → confirmed → processing → shipped → delivered`, plus `cancelled` from any non-terminal state (`src/lib/orders/status.ts`). Customers may cancel only their own `pending` orders (409 otherwise, stock restored); admins advance status through `POST /api/admin/orders/[id]/status`, a conditional update that answers `409` if someone else changed the order first.
+- **Wishlist** — signed-in only, published products only, duplicate → 409 (unique `{ user, product }` index). Offline products stay visible with `available: false` instead of vanishing.
+- **RBAC** — order *reading* needs `orders:view`; status changes need `orders:update_status`; cancelling needs `orders:cancel`. All enforced server-side (`requirePermission()` / inline `hasPermission()`); the dashboard control renders only the buttons the API would accept (built from the same `nextStatuses()` state machine).
+- **Storefront UI** — header cart badge (server component behind `<Suspense>`, guest short-circuits without a DB hit), PDP qty stepper + add-to-cart/wishlist, `/cart` (per-line steppers, unavailable notice, free-shipping hint), `/wishlist`, `/checkout` (RHF + Zod, COD), `/orders` history and `/orders/[orderNumber]` confirmation with status history + pending-only cancel. A validated `?next=` return target (internal paths only, `sanitizeNextPath`) sends users back after sign-in.
+- **Dashboard UI** — `/dashboard/orders` (search by order # / customer / email, status filter, pagination) and `/dashboard/orders/[id]` (items snapshot, status history, summary/customer/address/payment cards, status control).
+- **Cleanup** — deleting a product also purges it from every cart (`purgeProductFromCarts`), so carts never point at dead references.
+
+### Orders API surface
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/cart` | Hydrated cart (guest cookie or signed-in user; merges a guest cart on sign-in) |
+| `POST /api/cart` | Add `{ product, qty? }` (clamped to `CART_LIMITS`, increments an existing line) |
+| `PATCH /api/cart/[lineId]` · `DELETE /api/cart/[lineId]` | Set quantity / remove one line |
+| `DELETE /api/cart` | Empty the cart |
+| `GET /api/wishlist` · `POST /api/wishlist` | List / save `{ product }` (409 on duplicate) |
+| `DELETE /api/wishlist/[productId]` | Remove from wishlist |
+| `GET /api/orders` | The customer's order history (paginated) |
+| `POST /api/orders` | Place an order from the cart (COD; server recomputes totals) |
+| `GET /api/orders/[id]` | One owned order (404 for other people's orders — no leak) |
+| `POST /api/orders/[id]/cancel` | Cancel while `pending` (409 otherwise; restocks) |
+| `GET /api/admin/orders` | All orders (`q` = order # / customer / email, `status`, `page`, `limit`) — `orders:view` |
+| `GET /api/admin/orders/[id]` | Full order detail — `orders:view` |
+| `POST /api/admin/orders/[id]/status` | Advance / cancel (400 illegal or same status, 403 missing permission, 409 lost race) |
+
 ## Authentication & RBAC
 
 - **Providers** — Auth.js (next-auth v4) credentials provider, bcrypt-hashed passwords, JWT sessions (7 days). No auth adapter: accounts live in our own `users` collection.
@@ -174,12 +209,15 @@ scripts/                  # seed-super-admin, seed-catalog, load-env, PNG genera
 
 | Layer | Location | Needs |
 |---|---|---|
-| Unit (162) | `src/lib/**`, `src/config/**` | nothing — pure functions |
+| Unit (212) | `src/lib/**`, `src/config/**` | nothing — pure functions |
 | Integration (21) | `src/test/integration.test.ts` | a MongoDB (see below) |
 | Integration (27) | `src/test/catalog.integration.test.ts` | a MongoDB (see below) |
 | Integration (39) | `src/test/admin-catalog.integration.test.ts` | a MongoDB (see below) |
+| Integration (23) | `src/test/cart-wishlist.integration.test.ts` | a MongoDB (see below) |
+| Integration (20) | `src/test/orders.integration.test.ts` | a MongoDB (see below) |
+| Integration (22) | `src/test/orders-admin.integration.test.ts` | a MongoDB (see below) |
 
-**249 tests total.** The Phase 2 suite covers registration, password hashing, authentication, blocking, moderator CRUD, permission assignment and activity logging; the Phase 3 suite covers catalogue visibility (drafts/archived), filters, sorts, pagination, relation hydration and taxonomy counts; the Phase 4 suite covers permission-guarded product/category/brand CRUD, slug conflict rules, reference-checked deletes, status transitions, image upload validation (magic bytes, dimensions, size limit, per-product cap) and activity logging — all against a real database.
+**364 tests total.** The Phase 2 suite covers registration, password hashing, authentication, blocking, moderator CRUD, permission assignment and activity logging; the Phase 3 suite covers catalogue visibility (drafts/archived), filters, sorts, pagination, relation hydration and taxonomy counts; the Phase 4 suite covers permission-guarded product/category/brand CRUD, slug conflict rules, reference-checked deletes, status transitions, image upload validation (magic bytes, dimensions, size limit, per-product cap) and activity logging; the Phase 5 suites cover guest-cart cookie lifecycle + merge-on-sign-in, quantity clamping, wishlist duplicate/visibility rules, checkout pricing (server-owned money, free-shipping threshold), atomic stock decrement with compensating restock, order placement/ownership/cancellation, and the admin orders RBAC matrix (`orders:view` / `update_status` / `cancel`) with transition legality — all against a real database.
 
 The suites wipe only their own collections, but they share one test database, so `vitest.config.mts` sets `fileParallelism: false` and the files run sequentially (adding a suite that runs in parallel would let it wipe another suite's rows mid-run).
 
@@ -197,7 +235,7 @@ MongoDB for integration tests, in order of preference:
 | 2 | Authentication & RBAC (login/register, guards, moderators, audit log) | ✅ |
 | 3 | Storefront (home, listing, search, filters, details) | ✅ |
 | 4 | Product / category / brand management | ✅ |
-| 5 | Cart, wishlist, checkout, COD orders | ⬜ |
+| 5 | Cart, wishlist, checkout, COD orders | ✅ |
 | 6 | Courier integration (adapter pattern) | ⬜ |
 | 7 | Customers, reviews, notifications, analytics, logs | ⬜ |
 | 8 | Version history, approval workflow, scheduled publishing | ⬜ |
