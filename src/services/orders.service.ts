@@ -114,7 +114,8 @@ async function hydrateItems(items: OrderItemSnapshot[]): Promise<OrderItemView[]
   }));
 }
 
-function toSummary(doc: {
+/** Maps an order doc to its list-row DTO (shared with the admin list). */
+export function toSummary(doc: {
   _id: { toString(): string };
   orderNumber: string;
   status: string;
@@ -134,7 +135,8 @@ function toSummary(doc: {
   };
 }
 
-async function toDetail(
+/** Full detail DTO with hydrated snapshot images (admin + customer). */
+export async function toDetail(
   doc: {
     _id: { toString(): string };
     orderNumber: string;
@@ -422,6 +424,37 @@ export async function getCustomerOrderByNumber(
 }
 
 /* ------------------------------------------------------------------ */
+/* Stock compensation (shared by customer + admin cancellation)        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Puts an order's units back on the shelf: `stock` is restored and the
+ * matching `soldCount` is reversed, clamped at zero.
+ *
+ * Best-effort by design — a product deleted since placement simply
+ * matches nothing, and a `soldCount` smaller than `qty` is floored to 0
+ * instead of going negative.
+ */
+export async function restockOrderItems(
+  items: readonly { product: { toString(): string }; qty: number }[],
+): Promise<void> {
+  for (const item of items) {
+    const productId = item.product.toString();
+    await Product.updateOne({ _id: productId }, { $inc: { stock: item.qty } });
+    const dec = await Product.updateOne(
+      { _id: productId, soldCount: { $gte: item.qty } },
+      { $inc: { soldCount: -item.qty } },
+    );
+    if (dec.modifiedCount === 0) {
+      await Product.updateOne(
+        { _id: productId, soldCount: { $lt: item.qty } },
+        { $set: { soldCount: 0 } },
+      );
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* Customer cancellation                                                */
 /* ------------------------------------------------------------------ */
 
@@ -477,19 +510,7 @@ export async function cancelOrder(
 
   // Restock: reverse the placement decrements (best-effort — the product
   // may have been deleted since, which simply matches nothing).
-  for (const item of updated.items) {
-    await Product.updateOne({ _id: item.product }, { $inc: { stock: item.qty } });
-    const dec = await Product.updateOne(
-      { _id: item.product, soldCount: { $gte: item.qty } },
-      { $inc: { soldCount: -item.qty } },
-    );
-    if (dec.modifiedCount === 0) {
-      await Product.updateOne(
-        { _id: item.product, soldCount: { $lt: item.qty } },
-        { $set: { soldCount: 0 } },
-      );
-    }
-  }
+  await restockOrderItems(updated.items);
 
   await recordActivity({
     actor: actor.id,
