@@ -18,13 +18,14 @@ describe("buildProductFilter", () => {
     });
   });
 
-  it("builds an $or search across name, sku and tags", () => {
+  it("builds an $or search across name, description, sku and tags", () => {
     const query = { ...defaultProductQuery(), q: "phone" };
     const filter = buildProductFilter(query);
 
     expect(filter.status).toBe("published");
     expect(filter.$or).toEqual([
       { name: { $regex: "phone", $options: "i" } },
+      { description: { $regex: "phone", $options: "i" } },
       { sku: { $regex: "phone", $options: "i" } },
       { tags: { $regex: "phone", $options: "i" } },
     ]);

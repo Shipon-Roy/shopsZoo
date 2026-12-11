@@ -41,6 +41,7 @@ export function buildProductFilter(
     const pattern = escapeRegex(query.q);
     filter.$or = [
       { name: { $regex: pattern, $options: "i" } },
+      { description: { $regex: pattern, $options: "i" } },
       { sku: { $regex: pattern, $options: "i" } },
       { tags: { $regex: pattern, $options: "i" } },
     ];
