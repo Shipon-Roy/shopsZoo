@@ -1,10 +1,10 @@
 import Link from "next/link";
 import { connection } from "next/server";
-import { Star } from "lucide-react";
 
 import { Pagination } from "@/components/store/pagination";
 import { RatingStars } from "@/components/store/rating-stars";
 import { ReviewForm } from "@/components/store/review-form";
+import { Stars } from "@/components/store/stars";
 import { Button } from "@/components/ui/button";
 import { REVIEW_SORT_OPTIONS, type ReviewSort } from "@/config/constants";
 import { getSessionUser } from "@/lib/auth/session";
@@ -30,24 +30,6 @@ const SORT_LABELS: Record<ReviewSort, string> = {
   highest: "Highest rated",
   lowest: "Lowest rated",
 };
-
-function Stars({ value }: { value: number }) {
-  return (
-    <span className="flex" aria-label={`Rated ${value} out of 5`}>
-      {Array.from({ length: 5 }, (_, index) => (
-        <Star
-          key={index}
-          aria-hidden="true"
-          className={`size-3.5 ${
-            index < value
-              ? "fill-amber-400 text-amber-400"
-              : "text-muted-foreground/40"
-          }`}
-        />
-      ))}
-    </span>
-  );
-}
 
 function formatDate(value: Date): string {
   return new Date(value).toLocaleDateString("en-GB", {
