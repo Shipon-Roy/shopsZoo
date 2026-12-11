@@ -66,3 +66,14 @@ export function PageSkeleton() {
     </div>
   );
 }
+
+/** Reviews section fallback on the product page. */
+export function ReviewsSkeleton() {
+  return (
+    <div className="space-y-4" aria-busy="true" aria-label="Loading reviews">
+      <div className="h-6 w-40 animate-pulse rounded bg-muted" />
+      <div className="h-20 w-full max-w-md animate-pulse rounded-lg bg-muted" />
+      <div className="h-32 w-full animate-pulse rounded-lg bg-muted" />
+    </div>
+  );
+}

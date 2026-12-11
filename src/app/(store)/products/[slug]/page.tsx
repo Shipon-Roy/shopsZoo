@@ -1,18 +1,23 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { cache } from "react";
+import { Suspense, cache } from "react";
 
 import { Price } from "@/components/store/price";
 import { ProductGallery } from "@/components/store/product-gallery";
 import { ProductGrid } from "@/components/store/product-grid";
 import { PurchaseActions } from "@/components/store/purchase-actions";
 import { RatingStars } from "@/components/store/rating-stars";
+import { ReviewsSection } from "@/components/store/reviews-section";
+import { ReviewsSkeleton } from "@/components/store/skeletons";
 import { StockBadge } from "@/components/store/stock-badge";
+import { flattenSearchParams } from "@/lib/utils/query";
+import { parseReviewsQuery } from "@/lib/validations/review.schema";
 import { getProductBySlug, getRelatedProducts } from "@/services/products.service";
 
 interface PageProps {
   params: Promise<{ slug: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }
 
 /**
@@ -55,11 +60,15 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
 
 const SITE_URL = process.env.NEXTAUTH_URL ?? "http://localhost:3000";
 
-export default async function ProductPage({ params }: PageProps) {
-  const { slug } = await params;
+export default async function ProductPage({ params, searchParams }: PageProps) {
+  const [{ slug }, rawSearch] = await Promise.all([params, searchParams]);
   const product = await getProduct(slug);
 
   if (!product) notFound();
+
+  // The review list sort/page live in the URL; bad values fall back to
+  // defaults (the address bar is user-editable, never an error).
+  const reviewQuery = parseReviewsQuery(flattenSearchParams(rawSearch));
 
   const related = product.category
     ? await getRelatedProducts(product.id, product.category.id, 4)
@@ -213,6 +222,17 @@ export default async function ProductPage({ params }: PageProps) {
           ) : null}
         </div>
       </div>
+
+      <Suspense fallback={<ReviewsSkeleton />}>
+        <ReviewsSection
+          product={{
+            id: product.id,
+            slug: product.slug,
+            rating: product.rating,
+          }}
+          query={reviewQuery}
+        />
+      </Suspense>
 
       {related.length > 0 ? (
         <section className="space-y-4" aria-labelledby="related-heading">
