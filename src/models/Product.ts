@@ -14,8 +14,8 @@ export type { ProductStatus };
  * - money is stored as a plain number in the store currency (BDT) and is
  *   always rendered through `formatPrice()` so formatting stays consistent;
  * - `rating` is a denormalised rollup maintained by the review service
- *   (Phase 7); until then it reads 0/0 and the rating filter simply matches
- *   nothing, which is the honest result.
+ *   (Phase 6); products without approved reviews read 0/0 and the rating
+ *   filter simply matches nothing, which is the honest result.
  * - `soldCount` powers the "popular" sort and is updated by order flows.
  */
 export interface ProductSchemaType {
@@ -108,7 +108,7 @@ const ProductSchema = new Schema<ProductSchemaType>(
       type: Boolean,
       default: false,
     },
-    /** Denormalised review rollup — maintained from Phase 7 onwards. */
+    /** Denormalised review rollup — maintained from Phase 6 onwards. */
     rating: {
       type: new Schema(
         {

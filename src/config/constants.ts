@@ -93,3 +93,17 @@ export type OrderStatus = (typeof ORDER_STATUSES)[number];
 export const PAYMENT_METHODS = ["cod"] as const;
 
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+
+/**
+ * Review moderation states. New reviews start `pending`; staff move them
+ * to `approved` (counts towards the product rollup) or `rejected`.
+ * Legal moves live in `src/lib/reviews/status.ts`.
+ */
+export const REVIEW_STATUSES = ["pending", "approved", "rejected"] as const;
+
+export type ReviewStatus = (typeof REVIEW_STATUSES)[number];
+
+/** Allowed sort keys for the public review list. */
+export const REVIEW_SORT_OPTIONS = ["newest", "highest", "lowest"] as const;
+
+export type ReviewSort = (typeof REVIEW_SORT_OPTIONS)[number];

@@ -1,7 +1,7 @@
 import { Star } from "lucide-react";
 
 /**
- * Star rating display. Until Phase 7 (reviews) every product reads 0/0,
+ * Star rating display. Products without approved reviews read 0/0,
  * which renders the honest "No reviews yet" instead of fake stars.
  */
 export function RatingStars({
