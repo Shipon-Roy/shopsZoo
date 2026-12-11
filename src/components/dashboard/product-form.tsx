@@ -57,6 +57,19 @@ function toOptionalString(value: unknown): string | undefined {
 }
 
 /**
+ * Formats a stored Date for `<input type="datetime-local">`
+ * (local wall-clock, no timezone suffix). Absent/invalid → undefined,
+ * which renders an empty box = "no schedule".
+ */
+function toDatetimeLocal(value: Date | string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  const date = typeof value === "string" ? new Date(value) : value;
+  if (Number.isNaN(date.getTime())) return undefined;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/**
  * Turns the comma-separated text box into the array the API expects.
  *
  * Runs as RHF's `setValueAs`, so it also receives `defaultValues` (already
@@ -133,6 +146,7 @@ export function ProductForm(props: ProductFormProps) {
       stock: product?.stock ?? 0,
       tags: product?.tags ?? [],
       status: product?.status ?? "draft",
+      publishAt: toDatetimeLocal(product?.publishAt),
       isFeatured: product?.isFeatured ?? false,
     },
   });
@@ -187,6 +201,12 @@ export function ProductForm(props: ProductFormProps) {
           ? { compareAtPrice: values.compareAtPrice }
           : product.compareAtPrice !== undefined
             ? { clearCompareAtPrice: true }
+            : {}),
+        // An emptied schedule must be *cleared*, not left untouched.
+        ...(values.publishAt
+          ? { publishAt: values.publishAt }
+          : product.publishAt
+            ? { clearSchedule: true }
             : {}),
       });
 
@@ -379,6 +399,22 @@ export function ProductForm(props: ProductFormProps) {
                 </option>
               ))}
             </NativeSelect>
+          </Field>
+        ) : null}
+
+        {canPublish ? (
+          <Field
+            label="Schedule publish"
+            htmlFor="publishAt"
+            hint="Draft only — the product goes live automatically at this time. Leave empty for no schedule."
+            error={errors.publishAt?.message}
+          >
+            <Input
+              id="publishAt"
+              type="datetime-local"
+              aria-invalid={errors.publishAt ? true : undefined}
+              {...register("publishAt")}
+            />
           </Field>
         ) : null}
 

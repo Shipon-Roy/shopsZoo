@@ -43,6 +43,8 @@ export interface AdminProductListItem {
   name: string;
   slug: string;
   status: ProductStatus;
+  /** Scheduled publish time (S2); null = not scheduled. */
+  publishAt: Date | null;
   price: number;
   compareAtPrice?: number;
   stock: number;
@@ -139,6 +141,7 @@ function toListItem(
     name: doc.name,
     slug: doc.slug,
     status: doc.status,
+    publishAt: doc.publishAt ?? null,
     price: doc.price,
     compareAtPrice: doc.compareAtPrice ?? undefined,
     stock: doc.stock,
@@ -251,6 +254,27 @@ async function ensureSlugAvailable(slug: string): Promise<void> {
   }
 }
 
+/**
+ * Scheduled publishing (S2) only ever moves a *draft* forward, and only
+ * into the future: a past time would publish on the very next storefront
+ * read, which is indistinguishable from "publish now" and hides the real
+ * intent. The schema enforces the same rules at the API boundary; this
+ * re-checks them for direct service callers (and update, where the
+ * stored status is only known here).
+ */
+function assertSchedule(publishAt: Date, status: ProductStatus): void {
+  if (status !== "draft") {
+    throw new BadRequestError("Scheduled publishing only applies to draft products", [
+      { path: "publishAt", message: "Scheduled publishing only applies to draft products" },
+    ]);
+  }
+  if (publishAt.getTime() <= Date.now()) {
+    throw new BadRequestError("Scheduled publish time must be in the future", [
+      { path: "publishAt", message: "Scheduled publish time must be in the future" },
+    ]);
+  }
+}
+
 async function deriveUniqueSlug(name: string): Promise<string> {
   const base = slugify(name);
   let candidate = base;
@@ -290,6 +314,7 @@ export async function createProduct(
 
   await assertCategory(input.category);
   if (input.brand) await assertBrand(input.brand);
+  if (input.publishAt !== undefined) assertSchedule(input.publishAt, input.status);
 
   // Explicit slug → hard conflict; derived slug → silently uniquified.
   const slug = input.slug ?? (await deriveUniqueSlug(input.name));
@@ -309,6 +334,7 @@ export async function createProduct(
       stock: input.stock,
       tags: input.tags,
       status: input.status,
+      publishAt: input.publishAt ?? null,
       isFeatured: input.isFeatured,
     });
   } catch (error) {
@@ -378,6 +404,9 @@ export async function updateProduct(
     ]);
   }
 
+  // Scheduling needs the *stored* status (the schema can't see it).
+  if (input.publishAt !== undefined) assertSchedule(input.publishAt, doc.status);
+
   const changedFields: string[] = [];
 
   if (input.name !== undefined && input.name !== doc.name) {
@@ -439,6 +468,16 @@ export async function updateProduct(
     doc.isFeatured = input.isFeatured;
     changedFields.push("isFeatured");
   }
+  if (input.clearSchedule && doc.publishAt) {
+    doc.publishAt = null;
+    changedFields.push("publishAt");
+  } else if (
+    input.publishAt !== undefined &&
+    input.publishAt.getTime() !== doc.publishAt?.getTime()
+  ) {
+    doc.publishAt = input.publishAt;
+    changedFields.push("publishAt");
+  }
 
   if (changedFields.length === 0) return hydrateById(id);
 
@@ -498,6 +537,11 @@ export async function setProductStatus(
   const previous = doc.status;
   if (previous !== status) {
     doc.status = status;
+    // Any manual status change cancels a pending schedule (S2): the
+    // operator is deciding the product's visibility right now, so a
+    // lingering publishAt must not surprise them later.
+    const hadSchedule = Boolean(doc.publishAt);
+    if (hadSchedule) doc.publishAt = null;
     await doc.save();
 
     await recordActivity({
@@ -508,7 +552,7 @@ export async function setProductStatus(
       targetId: id,
       targetModel: "Product",
       description: `Changed status of ${doc.name}: ${previous} → ${status}`,
-      metadata: { from: previous, to: status },
+      metadata: { from: previous, to: status, ...(hadSchedule ? { scheduleCleared: true } : {}) },
       ...requestMeta,
     });
 
@@ -517,7 +561,7 @@ export async function setProductStatus(
     await recordProductVersion({
       productId: id,
       changeType: "status_changed",
-      changedFields: ["status"],
+      changedFields: hadSchedule ? ["status", "publishAt"] : ["status"],
       changedBy: actor.id,
       snapshot: snapshotOfProduct(doc),
     });

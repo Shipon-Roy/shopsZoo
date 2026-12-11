@@ -280,6 +280,7 @@ async function ProductDetail({ params, searchParams }: PageProps) {
               <ProductStatusControl
                 productId={product.id}
                 status={product.status}
+                publishAt={product.publishAt}
                 canPublish={canPublish}
               />
             </CardContent>

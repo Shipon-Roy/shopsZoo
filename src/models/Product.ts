@@ -31,6 +31,12 @@ export interface ProductSchemaType {
   stock: number;
   tags: string[];
   status: ProductStatus;
+  /**
+   * Scheduled publish time (Phase 9, S2): a draft with a `publishAt`
+   * in the past publishes itself on the next storefront read. Null =
+   * not scheduled; any manual status change clears it.
+   */
+  publishAt: Date | null;
   isFeatured: boolean;
   rating: { average: number; count: number };
   soldCount: number;
@@ -104,6 +110,16 @@ const ProductSchema = new Schema<ProductSchemaType>(
       enum: PRODUCT_STATUS,
       default: "draft",
     },
+    /**
+     * Scheduled publish time: null (default) = no schedule. A draft
+     * whose time has come flips to `published` on the next storefront
+     * read (`flipDuePublishes` in products.service) — there is no cron,
+     * the storefront itself is the scheduler.
+     */
+    publishAt: {
+      type: Date,
+      default: null,
+    },
     isFeatured: {
       type: Boolean,
       default: false,
@@ -136,6 +152,8 @@ ProductSchema.index({ status: 1, createdAt: -1 });
 ProductSchema.index({ status: 1, price: 1 });
 ProductSchema.index({ status: 1, soldCount: -1 });
 ProductSchema.index({ status: 1, isFeatured: 1 });
+// The due-schedule lookup in flipDuePublishes: {status:"draft", publishAt:{$lte:now}}.
+ProductSchema.index({ status: 1, publishAt: 1 });
 ProductSchema.index({ category: 1, status: 1 });
 ProductSchema.index({ brand: 1, status: 1 });
 

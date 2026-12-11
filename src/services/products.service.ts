@@ -8,6 +8,8 @@ import { Product, type ProductSchemaType } from "@/models/Product";
 import { ProductImage } from "@/models/ProductImage";
 import type { ListProductsQuery } from "@/lib/validations/catalog.schema";
 
+import { recordProductVersion, snapshotOfProduct } from "./product-versions.service";
+
 /**
  * Storefront read model for products.
  *
@@ -185,6 +187,53 @@ function toDetail(doc: ProductSchemaType, relations: Relations): ProductDetail {
 }
 
 /**
+ * Publishes every draft whose scheduled time has passed (Phase 9, S2).
+ *
+ * There is no cron: the storefront flips due products itself at the top
+ * of each read, so "scheduled" honestly means "live by the next
+ * storefront visit after the chosen instant". Each flip appends a
+ * *system* version row (`changedBy: null`) so the automatic publish
+ * shows up in the product's history, and a per-product guard in the
+ * update filter makes concurrent reads flip a product at most once.
+ * Failures are logged, never thrown — a broken flip must not take the
+ * storefront down; the schedule simply fires on the next read.
+ */
+async function flipDuePublishes(): Promise<void> {
+  try {
+    await connectDB();
+
+    const now = new Date();
+    const due = await Product.find({ status: "draft", publishAt: { $lte: now } })
+      .select({ _id: 1 })
+      .lean();
+    if (due.length === 0) return;
+
+    for (const { _id } of due) {
+      const flipped = await Product.findOneAndUpdate(
+        { _id, status: "draft", publishAt: { $lte: now } },
+        { $set: { status: "published", publishAt: null } },
+        { returnDocument: "after" },
+      );
+      if (!flipped) continue; // a concurrent read published it first
+
+      await recordProductVersion({
+        productId: flipped._id.toString(),
+        changeType: "status_changed",
+        changedFields: ["status", "publishAt"],
+        changedBy: null,
+        note: "Scheduled publish",
+        snapshot: snapshotOfProduct(flipped),
+      });
+    }
+  } catch (error) {
+    console.error(
+      "[products] Failed to flip due publishes:",
+      error instanceof Error ? error.message : error,
+    );
+  }
+}
+
+/**
  * Paged, filtered, sorted product search for the listing page and
  * `GET /api/products`.
  *
@@ -195,6 +244,7 @@ export async function listProducts(
   query: ListProductsQuery,
 ): Promise<{ items: ProductSummary[]; meta: PaginationMeta }> {
   await connectDB();
+  await flipDuePublishes();
 
   const context: { categoryId?: string; brandId?: string } = {};
 
@@ -243,6 +293,7 @@ async function hydrate(docs: ProductSchemaType[]): Promise<ProductSummary[]> {
 /** Published product by slug, or `null` (drafts/archived are invisible). */
 export async function getProductBySlug(slug: string): Promise<ProductDetail | null> {
   await connectDB();
+  await flipDuePublishes();
 
   const doc = await Product.findOne({ slug, status: "published" }).lean();
   if (!doc) return null;
@@ -254,6 +305,7 @@ export async function getProductBySlug(slug: string): Promise<ProductDetail | nu
 /** Home page "Featured" rail. */
 export async function getFeaturedProducts(limit = 8): Promise<ProductSummary[]> {
   await connectDB();
+  await flipDuePublishes();
 
   const docs = await Product.find({ status: "published", isFeatured: true })
     .sort({ soldCount: -1, createdAt: -1 })
@@ -266,6 +318,7 @@ export async function getFeaturedProducts(limit = 8): Promise<ProductSummary[]> 
 /** Home page "New arrivals" rail. */
 export async function getNewArrivals(limit = 8): Promise<ProductSummary[]> {
   await connectDB();
+  await flipDuePublishes();
 
   const docs = await Product.find({ status: "published" })
     .sort({ createdAt: -1, _id: -1 })
@@ -282,6 +335,7 @@ export async function getRelatedProducts(
   limit = 4,
 ): Promise<ProductSummary[]> {
   await connectDB();
+  await flipDuePublishes();
 
   const docs = await Product.find({
     status: "published",

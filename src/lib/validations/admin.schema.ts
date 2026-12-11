@@ -108,6 +108,18 @@ const tagsSchema = z
   .max(15, "At most 15 tags")
   .default([]);
 
+/**
+ * Scheduled publish time (Phase 9, S2).
+ *
+ * The form sends a `datetime-local` string (empty = "no schedule"),
+ * which is coerced to a Date; the "future" and "draft only" rules are
+ * cross-field checks in the superRefine below.
+ */
+const publishAtSchema = z.preprocess(
+  (value) => (value === "" || value === null ? undefined : value),
+  z.coerce.date({ error: "Enter a valid date and time" }).optional(),
+);
+
 export const createProductSchema = z
   .object({
     name: z.string().trim().min(1, "Name is required").max(200, "Name is too long"),
@@ -131,6 +143,8 @@ export const createProductSchema = z
     stock: z.coerce.number().int().min(0, "Stock cannot be negative").default(0),
     tags: tagsSchema,
     status: z.enum(PRODUCT_STATUSES).default("draft"),
+    /** When set (draft only) the product publishes itself at this time. */
+    publishAt: publishAtSchema.optional(),
     isFeatured: z.boolean().default(false),
   })
   .superRefine((value, ctx) => {
@@ -140,6 +154,21 @@ export const createProductSchema = z
         path: ["compareAtPrice"],
         message: "Compare-at price must be higher than the selling price",
       });
+    }
+    if (value.publishAt !== undefined) {
+      if (value.status !== "draft") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["publishAt"],
+          message: "Scheduled publishing only applies to draft products",
+        });
+      } else if (value.publishAt.getTime() <= Date.now()) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["publishAt"],
+          message: "Scheduled publish time must be in the future",
+        });
+      }
     }
   });
 
@@ -177,6 +206,10 @@ export const updateProductSchema = z
       .max(15, "At most 15 tags")
       .optional(),
     isFeatured: z.boolean().optional(),
+    /** Reschedules a draft's automatic publish (S2). */
+    publishAt: publishAtSchema.optional(),
+    /** Explicitly removes an existing schedule. */
+    clearSchedule: z.boolean().optional(),
   })
   .refine(
     (value) => Object.values(value).some((field) => field !== undefined),
@@ -188,6 +221,7 @@ export const updateProductSchema = z
       ["brand", "clearBrand"],
       ["sku", "clearSku"],
       ["compareAtPrice", "clearCompareAtPrice"],
+      ["publishAt", "clearSchedule"],
     ] as const;
     for (const [valueKey, clearKey] of pairs) {
       if (value[valueKey] !== undefined && value[clearKey] === true) {
@@ -197,6 +231,15 @@ export const updateProductSchema = z
           message: `Cannot send ${valueKey} and ${clearKey} together`,
         });
       }
+    }
+    // The draft-only rule is checked in the service (it needs the
+    // stored status), but "must be in the future" is field-level.
+    if (value.publishAt !== undefined && value.publishAt.getTime() <= Date.now()) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["publishAt"],
+        message: "Scheduled publish time must be in the future",
+      });
     }
   });
 
