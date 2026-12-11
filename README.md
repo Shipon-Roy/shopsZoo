@@ -79,15 +79,16 @@ src/
 ├── app/
 │   ├── (auth)/           # Login / register pages          [Phase 2 ✅]
 │   ├── (store)/          # Storefront: home, listing, PDP, collections, cart, checkout, orders, reviews [Phase 3 ✅, Phase 5 ✅, Phase 6 ✅]
-│   ├── dashboard/        # Admin shell + product/taxonomy/orders/reviews/shipments modules  [Phase 2 ✅, Phase 4 ✅, Phase 5 ✅, Phase 6 ✅, Phase 7 ✅]
+│   ├── dashboard/        # Admin shell + product/taxonomy/orders/reviews/shipments/customers/activity/analytics/notifications modules  [Phase 2 ✅, Phase 4 ✅, Phase 5 ✅, Phase 6 ✅, Phase 7 ✅, Phase 8 ✅]
 │   └── api/              # Route Handlers (thin; logic lives in services)
-│       ├── admin/        # Permission-guarded CRUD (products, categories, brands, images, orders, reviews, shipments)
+│       ├── admin/        # Permission-guarded CRUD (products, categories, brands, images, orders, reviews, shipments, customers, activity-logs, analytics)
 │       ├── cart/         # Guest + signed-in shopping cart
 │       ├── wishlist/     # Saved products (auth only)
 │       ├── orders/       # Customer order history / placement / cancel
 │       ├── products/     # Public catalogue + product detail + reviews
 │       ├── categories/   # Public category list
 │       ├── brands/       # Public brand list
+│       ├── notifications/ # Staff inbox: list + per-row / read-all   [Phase 8 ✅]
 │       └── images/       # Immutable product image binaries
 ├── components/           # ui / auth / dashboard / store components
 ├── lib/
@@ -103,7 +104,7 @@ src/
 │   ├── permissions/      # RBAC contract + assignability catalog
 │   ├── validations/      # Shared Zod schemas
 │   └── utils/            # cn, api-response, pagination, rate-limit, slug, format, query, redirect
-├── models/               # User, Role, Permission, ActivityLog, Category, Brand, Product, ProductImage, Cart, WishlistItem, Order, Shipment, Review, Counter
+├── models/               # User, Role, Permission, ActivityLog, Category, Brand, Product, ProductImage, Cart, WishlistItem, Order, Shipment, Review, Notification, Counter
 ├── services/             # Business logic used by route handlers
 ├── hooks/                # Client hooks
 ├── types/                # Shared TypeScript types (incl. next-auth augmentation)
@@ -235,6 +236,27 @@ scripts/                  # seed-super-admin, seed-catalog, load-env, PNG genera
 | `GET /api/admin/shipments` | Queue (`q` = tracking / courier / order #, `status`, `page`, `limit`) — `courier:view` |
 | `POST /api/admin/shipments/[id]/status` | Advance status (400 no-op / illegal with `details.allowed`, 404, 409 lost race) — `courier:manage_delivery` |
 
+## Customer operations & insights (Phase 8)
+
+- **Customers module** — `/dashboard/customers` (+ `[id]`) lists **customer-role accounts only** (staff never appear) with search over name/email/phone, active/blocked filter, pagination, and per-customer lifetime stats (order count including cancellations, spend excluding them, wishlist size, last order). Three separate permissions mirror the three powers: `customers:view` to read, `customers:update` to edit name/phone (the email is the login identity and is never writable; `phone: ""` explicitly clears the number while `undefined` leaves it alone), `customers:block` to freeze an account. Blocking is immediate — the auth guards re-read `isBlocked` on every request, a blocked session dies at once, and a no-op block answers 400. Staff ids answer 404: this module describes customers, not colleagues.
+- **Activity log (read side)** — `/dashboard/activity-logs` renders the append-only audit trail written by `recordActivity()` during admin operations. Filters: `q` (description, target id, or the acting user's name/email — resolved via a two-step lookup since one `$or` cannot span collections), `module`, `action` (free strings: the audit vocabulary is open by design), and `from`/`to` inclusive **UTC calendar days**. Rows of deleted accounts render with a `null` actor instead of breaking the join. There is deliberately **no write or edit endpoint**: rows are append-only and audit data has no delete API.
+- **Analytics** — `/dashboard/analytics` (+ `GET /api/admin/analytics?days=7|30|90`) computes every figure live from the collections on each request — no cache, no precomputation, no sampled data. Conventions: revenue/orders/AOV **exclude cancelled orders** (a cancellation earned nothing) while the status breakdown shows every status so nothing is hidden; day series are zero-filled UTC days; top products come from the order **item snapshots** (name/price as sold, so deleted products still report honestly); new customers count only `customer`-role signups. The window is a strict enum — `days=999` answers 400 so no one can turn a dashboard load into a full collection scan (the page parses leniently and falls back to 30).
+- **Notifications** — an **in-app staff inbox** fed only by real server events: `order_placed`, `low_stock` (a placed order leaves a line at ≤ 5 units), `review_pending`, `order_cancelled` (customer or staff) and `delivery_failed`. `notifyStaff()` fans one event out to a document-per-recipient for every Super Admin and every moderator holding `notifications:view`, so read state is genuinely per-user; like `recordActivity()` it is fire-and-forget and never throws, and callers `await` it only after the business write has committed. Reads are strictly scoped to the owner (someone else's row is a 404 — not even existence is confirmed), mark-read is idempotent, and `POST read-all` reports how many changed. The dashboard shell computes an unread badge from the same service (permission-gated, failure-tolerant) and `/dashboard/notifications` renders the inbox with All/Unread filters. **No email, no push, no marketing channel** — in-app only, by design.
+
+### Customer operations API surface
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/admin/customers` | List (`q`, `status=active\|blocked`, `page`, `limit`) — `customers:view` |
+| `GET /api/admin/customers/[id]` | Detail + lifetime stats (404 for staff/unknown ids) — `customers:view` |
+| `PATCH /api/admin/customers/[id]` | Edit name/phone only (400 empty or email-only payload; `""` clears the phone) — `customers:update` |
+| `POST /api/admin/customers/[id]/block` | `{ isBlocked }` (400 no-op, effective immediately) — `customers:block` |
+| `GET /api/admin/activity-logs` | Audit trail (`q`, `module`, `action`, `from`, `to`, `page`, `limit`) — `activity_logs:view` |
+| `GET /api/admin/analytics` | Live report (`days=7\|30\|90`, strict) — `analytics:view` |
+| `GET /api/notifications` | Own inbox (`status=all\|unread`, `page`, `limit`) — `notifications:view` |
+| `POST /api/notifications/[id]/read` | Mark one row read (404 for foreign/unknown ids, idempotent) — `notifications:view` |
+| `POST /api/notifications/read-all` | Mark the caller's whole inbox read (returns `{ updated }`) — `notifications:view` |
+
 ## Authentication & RBAC
 
 - **Providers** — Auth.js (next-auth v4) credentials provider, bcrypt-hashed passwords, JWT sessions (7 days). No auth adapter: accounts live in our own `users` collection.
@@ -262,8 +284,12 @@ scripts/                  # seed-super-admin, seed-catalog, load-env, PNG genera
 | Integration (18) | `src/test/reviews.integration.test.ts` | a MongoDB (see below) |
 | Integration (23) | `src/test/reviews-admin.integration.test.ts` | a MongoDB (see below) |
 | Integration (28) | `src/test/shipments.integration.test.ts` | a MongoDB (see below) |
+| Integration (22) | `src/test/customers.integration.test.ts` | a MongoDB (see below) |
+| Integration (17) | `src/test/activity-logs.integration.test.ts` | a MongoDB (see below) |
+| Integration (16) | `src/test/analytics.integration.test.ts` | a MongoDB (see below) |
+| Integration (24) | `src/test/notifications.integration.test.ts` | a MongoDB (see below) |
 
-**472 tests total.** The Phase 2 suite covers registration, password hashing, authentication, blocking, moderator CRUD, permission assignment and activity logging; the Phase 3 suite covers catalogue visibility (drafts/archived), filters, sorts, pagination, relation hydration and taxonomy counts; the Phase 4 suite covers permission-guarded product/category/brand CRUD, slug conflict rules, reference-checked deletes, status transitions, image upload validation (magic bytes, dimensions, size limit, per-product cap) and activity logging; the Phase 5 suites cover guest-cart cookie lifecycle + merge-on-sign-in, quantity clamping, wishlist duplicate/visibility rules, checkout pricing (server-owned money, free-shipping threshold), atomic stock decrement with compensating restock, order placement/ownership/cancellation, and the admin orders RBAC matrix (`orders:view` / `update_status` / `cancel`) with transition legality; the Phase 6 suites cover review eligibility (delivered-order proof, one-per-product 409), the moderation state machine (no-op / illegal-jump 400, lost-race 409), the approve-only `Product.rating` rollup, public approved-only lists without email leaks, and the reviews RBAC matrix (`reviews:view` / `approve` / `delete`); the Phase 7 suites cover the courier adapter registry (exhaustiveness, honest availability, unique tracking numbers), the shipment state machine (stage skipping, terminal `delivered`, `deliveredAt`), booking preconditions (pending/terminal 400, duplicate 409 incl. the lost race), queue filters (status, tracking/order-number search, regex-literal `q`), shipment embedding in both order detail views, and the shipment RBAC matrix (`orders:create_shipment` / `courier:view` / `courier:manage_delivery`) — all against a real database.
+**551 tests total.** The Phase 2 suite covers registration, password hashing, authentication, blocking, moderator CRUD, permission assignment and activity logging; the Phase 3 suite covers catalogue visibility (drafts/archived), filters, sorts, pagination, relation hydration and taxonomy counts; the Phase 4 suite covers permission-guarded product/category/brand CRUD, slug conflict rules, reference-checked deletes, status transitions, image upload validation (magic bytes, dimensions, size limit, per-product cap) and activity logging; the Phase 5 suites cover guest-cart cookie lifecycle + merge-on-sign-in, quantity clamping, wishlist duplicate/visibility rules, checkout pricing (server-owned money, free-shipping threshold), atomic stock decrement with compensating restock, order placement/ownership/cancellation, and the admin orders RBAC matrix (`orders:view` / `update_status` / `cancel`) with transition legality; the Phase 6 suites cover review eligibility (delivered-order proof, one-per-product 409), the moderation state machine (no-op / illegal-jump 400, lost-race 409), the approve-only `Product.rating` rollup, public approved-only lists without email leaks, and the reviews RBAC matrix (`reviews:view` / `approve` / `delete`); the Phase 7 suites cover the courier adapter registry (exhaustiveness, honest availability, unique tracking numbers), the shipment state machine (stage skipping, terminal `delivered`, `deliveredAt`), booking preconditions (pending/terminal 400, duplicate 409 incl. the lost race), queue filters (status, tracking/order-number search, regex-literal `q`), shipment embedding in both order detail views, and the shipment RBAC matrix (`orders:create_shipment` / `courier:view` / `courier:manage_delivery`); the Phase 8 suites cover the customers module (role-scoped list/detail, profile edit incl. explicit phone clearing, the no-op block guard, staff-id 404s and the `customers:view/update/block` split), the activity-log read side (q over description/target/actor, UTC day ranges, deleted-actor population, append-only contract), the analytics report (hand-computed aggregates over fixture orders — cancelled revenue excluded, zero-filled days, snapshot top products, window boundaries) and notifications (fan-out to entitled staff only, never-throws, per-owner reads with 404 scoping, idempotent mark-read, the real `placeOrder`/`createReview` event hooks, and the `notifications:view` RBAC matrix) — all against a real database.
 
 The suites wipe only their own collections, but they share one test database, so `vitest.config.mts` sets `fileParallelism: false` and the files run sequentially (adding a suite that runs in parallel would let it wipe another suite's rows mid-run).
 
@@ -284,7 +310,7 @@ MongoDB for integration tests, in order of preference:
 | 5 | Cart, wishlist, checkout, COD orders | ✅ |
 | 6 | Reviews & ratings, search polish | ✅ |
 | 7 | Courier integration (adapter pattern) | ✅ |
-| 8 | Customers, notifications, analytics, activity logs | ⬜ |
+| 8 | Customers, notifications, analytics, activity logs | ✅ |
 | 9 | Version history, approval workflow, scheduled publishing | ⬜ |
 | 10 | Testing & deployment | ⬜ |
 
