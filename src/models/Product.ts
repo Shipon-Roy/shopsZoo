@@ -6,6 +6,20 @@ import { PRODUCT_STATUSES, type ProductStatus } from "@/config/constants";
 export const PRODUCT_STATUS = PRODUCT_STATUSES;
 export type { ProductStatus };
 
+/** Approval workflow states (Phase 9, S3). */
+export const PRODUCT_APPROVAL_STATUSES = ["pending", "approved", "rejected"] as const;
+export type ProductApprovalStatus = (typeof PRODUCT_APPROVAL_STATUSES)[number];
+
+export interface ProductApproval {
+  status: ProductApprovalStatus;
+  /** Reviewer who approved/rejected (absent on legacy rows). */
+  by?: Types.ObjectId;
+  /** When the current state was entered. */
+  at?: Date;
+  /** Reviewer's note — required on rejection, optional on approval. */
+  note?: string;
+}
+
 /**
  * A sellable product.
  *
@@ -37,6 +51,12 @@ export interface ProductSchemaType {
    * not scheduled; any manual status change clears it.
    */
   publishAt: Date | null;
+  /**
+   * Content approval state (Phase 9, S3). Defaults to `approved` so
+   * legacy products stay publishable; the create hook sets `pending`
+   * for moderator creations.
+   */
+  approval: ProductApproval;
   isFeatured: boolean;
   rating: { average: number; count: number };
   soldCount: number;
@@ -119,6 +139,28 @@ const ProductSchema = new Schema<ProductSchemaType>(
     publishAt: {
       type: Date,
       default: null,
+    },
+    /**
+     * Content approval (S3): `approved` is the schema default so rows
+     * created before Phase 9 (and the Super Admin's own creations)
+     * stay publishable; `createProduct` explicitly starts moderator
+     * creations at `pending`.
+     */
+    approval: {
+      type: new Schema(
+        {
+          status: {
+            type: String,
+            enum: PRODUCT_APPROVAL_STATUSES,
+            default: "approved",
+          },
+          by: { type: Schema.Types.ObjectId, ref: "User" },
+          at: { type: Date },
+          note: { type: String, trim: true },
+        },
+        { _id: false, versionKey: false },
+      ),
+      default: () => ({ status: "approved" }),
     },
     isFeatured: {
       type: Boolean,

@@ -8,7 +8,7 @@ import type { PermissionAction, PermissionModule } from "./index";
  * of these keys — nothing outside this table can ever be assigned.
  */
 export const PERMISSION_CATALOG: Record<PermissionModule, readonly PermissionAction[]> = {
-  products: ["view", "create", "update", "delete", "publish"],
+  products: ["view", "create", "update", "delete", "publish", "approve"],
   categories: ["view", "create", "update", "delete"],
   brands: ["view", "create", "update", "delete"],
   orders: ["view", "update_status", "cancel", "create_shipment"],
@@ -40,6 +40,7 @@ const DESCRIPTION_OVERRIDES: Partial<Record<string, string>> = {
   "courier:track_shipment": "Track courier shipments",
   "courier:manage_delivery": "Handle delivery failures, returns and settlement",
   "products:publish": "Publish, unpublish and schedule products",
+  "products:approve": "Approve or reject products awaiting publication",
   "reviews:approve": "Approve or reject customer reviews",
 };
 

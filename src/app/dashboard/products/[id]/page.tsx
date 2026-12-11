@@ -4,6 +4,7 @@ import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
 
 import { AccessDenied } from "@/components/dashboard/access-denied";
+import { ApprovalControl } from "@/components/dashboard/approval-control";
 import { DeleteAction } from "@/components/dashboard/delete-action";
 import { ImageManager } from "@/components/dashboard/image-manager";
 import { ProductForm } from "@/components/dashboard/product-form";
@@ -66,6 +67,13 @@ async function ProductDetail({ params, searchParams }: PageProps) {
     access.actor.permissions,
     "products",
     "publish",
+  );
+  // So is approving (S3): the approval actions live behind this one.
+  const canApprove = hasPermission(
+    access.actor.role,
+    access.actor.permissions,
+    "products",
+    "approve",
   );
 
   const { id } = await params;
@@ -282,6 +290,23 @@ async function ProductDetail({ params, searchParams }: PageProps) {
                 status={product.status}
                 publishAt={product.publishAt}
                 canPublish={canPublish}
+              />
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Approval</CardTitle>
+              <CardDescription>
+                Moderator-created products await a reviewer before they can
+                be published.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <ApprovalControl
+                productId={product.id}
+                approval={product.approval}
+                canApprove={canApprove}
               />
             </CardContent>
           </Card>

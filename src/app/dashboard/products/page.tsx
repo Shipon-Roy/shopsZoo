@@ -200,9 +200,24 @@ async function ProductList({ searchParams }: PageProps) {
                         {item.brand?.name ?? "—"}
                       </td>
                       <td className="px-4 py-3">
-                        <Badge variant={STATUS_VARIANT[item.status]}>
-                          {item.status}
-                        </Badge>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <Badge variant={STATUS_VARIANT[item.status]}>
+                            {item.status}
+                          </Badge>
+                          {item.approval.status !== "approved" ? (
+                            <Badge
+                              variant={
+                                item.approval.status === "rejected"
+                                  ? "destructive"
+                                  : "outline"
+                              }
+                            >
+                              {item.approval.status === "rejected"
+                                ? "Rejected"
+                                : "Awaiting approval"}
+                            </Badge>
+                          ) : null}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-right tabular-nums">
                         {formatPrice(item.price)}

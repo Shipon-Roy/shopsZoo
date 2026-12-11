@@ -2,17 +2,23 @@ import { Types, type QueryFilter } from "mongoose";
 
 import type { AuthContext } from "@/lib/auth/guards";
 import { connectDB } from "@/lib/db";
-import { BadRequestError, ConflictError, NotFoundError } from "@/lib/errors/api-error";
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from "@/lib/errors/api-error";
 import { isDuplicateKeyError } from "@/lib/utils/mongo";
+import { hasPermission } from "@/lib/permissions";
 import { validateImageBuffer } from "@/lib/utils/image";
 import { buildPaginationMeta } from "@/lib/utils/pagination";
 import { slugify } from "@/lib/utils/slug";
 import { IMAGE_UPLOAD, type ProductStatus } from "@/config/constants";
 import { Brand } from "@/models/Brand";
 import { Category } from "@/models/Category";
-import { Product, type ProductSchemaType } from "@/models/Product";
+import {
+  Product,
+  type ProductApprovalStatus,
+  type ProductSchemaType,
+} from "@/models/Product";
 import { ProductImage } from "@/models/ProductImage";
 import type {
+  ApprovalActionInput,
   CreateProductInput,
   ListAdminProductsQuery,
   UpdateImageInput,
@@ -45,6 +51,8 @@ export interface AdminProductListItem {
   status: ProductStatus;
   /** Scheduled publish time (S2); null = not scheduled. */
   publishAt: Date | null;
+  /** Content approval state (S3). */
+  approval: { status: ProductApprovalStatus; note?: string; at?: Date | null };
   price: number;
   compareAtPrice?: number;
   stock: number;
@@ -142,6 +150,11 @@ function toListItem(
     slug: doc.slug,
     status: doc.status,
     publishAt: doc.publishAt ?? null,
+    approval: {
+      status: doc.approval?.status ?? "approved",
+      note: doc.approval?.note,
+      at: doc.approval?.at ?? null,
+    },
     price: doc.price,
     compareAtPrice: doc.compareAtPrice ?? undefined,
     stock: doc.stock,
@@ -316,6 +329,23 @@ export async function createProduct(
   if (input.brand) await assertBrand(input.brand);
   if (input.publishAt !== undefined) assertSchedule(input.publishAt, input.status);
 
+  // S3 approval gate: only approve-holders (Super Admin included — the
+  // check bypasses by role) create products that are publishable straight
+  // away; everyone else starts at `pending` and needs a reviewer.
+  const approvalStatus: ProductApprovalStatus = hasPermission(
+    actor.role,
+    actor.permissions,
+    "products",
+    "approve",
+  )
+    ? "approved"
+    : "pending";
+  if (input.status === "published" && approvalStatus !== "approved") {
+    throw new ForbiddenError(
+      "Products must be approved before they can be published — create it as a draft and submit it for approval",
+    );
+  }
+
   // Explicit slug → hard conflict; derived slug → silently uniquified.
   const slug = input.slug ?? (await deriveUniqueSlug(input.name));
   if (input.slug) await ensureSlugAvailable(input.slug);
@@ -335,6 +365,7 @@ export async function createProduct(
       tags: input.tags,
       status: input.status,
       publishAt: input.publishAt ?? null,
+      approval: { status: approvalStatus, by: actor.id, at: new Date() },
       isFeatured: input.isFeatured,
     });
   } catch (error) {
@@ -536,6 +567,19 @@ export async function setProductStatus(
 
   const previous = doc.status;
   if (previous !== status) {
+    // S3 publish gate: only approved products go live — unless the actor
+    // holds `products:approve` (they could approve it first anyway, so
+    // making them click twice would be theatre, not security).
+    if (
+      status === "published" &&
+      (doc.approval?.status ?? "approved") !== "approved" &&
+      !hasPermission(actor.role, actor.permissions, "products", "approve")
+    ) {
+      throw new ForbiddenError(
+        "This product has not been approved yet — a reviewer must approve it before it can be published",
+      );
+    }
+
     doc.status = status;
     // Any manual status change cancels a pending schedule (S2): the
     // operator is deciding the product's visibility right now, so a
@@ -568,6 +612,100 @@ export async function setProductStatus(
   }
 
   return hydrateById(id);
+}
+
+/* ------------------------------------------------------------------ */
+/* Approval workflow (S3)                                              */
+/* ------------------------------------------------------------------ */
+
+export interface ApprovalResult {
+  status: ProductApprovalStatus;
+  note?: string;
+}
+
+/**
+ * Moves a product through the approval workflow:
+ *
+ *   rejected --submit--> pending --approve--> approved
+ *                             └----reject--→ rejected (note required)
+ *
+ * `approved` survives edits — content changes never silently re-open or
+ * keep review state; only the creator's explicit resubmit (after a
+ * rejection) returns the product to `pending`. Route-level guards:
+ * `submit` requires `products:update`, `approve`/`reject` require the
+ * separate `products:approve`.
+ */
+export async function setProductApproval(
+  id: string,
+  action: ApprovalActionInput["action"],
+  note: string | undefined,
+  actor: AuthContext,
+  requestMeta: { ip?: string; userAgent?: string } = {},
+): Promise<ApprovalResult> {
+  await connectDB();
+
+  // The schema enforces this at the API boundary; keep the rule next to
+  // the transition for direct service callers too.
+  if (action === "reject" && !note) {
+    throw new BadRequestError("A rejection must include a note", [
+      { path: "note", message: "A rejection must explain why — add a note" },
+    ]);
+  }
+
+  const doc = await Product.findById(id);
+  if (!doc) throw new NotFoundError("Product");
+
+  const current = doc.approval?.status ?? "approved";
+  const allowedFrom: Record<ApprovalActionInput["action"], ProductApprovalStatus[]> = {
+    submit: ["rejected"],
+    approve: ["pending"],
+    reject: ["pending"],
+  };
+  const nextState: Record<ApprovalActionInput["action"], ProductApprovalStatus> = {
+    submit: "pending",
+    approve: "approved",
+    reject: "rejected",
+  };
+
+  if (!allowedFrom[action].includes(current)) {
+    throw new BadRequestError(`Cannot ${action} a product that is ${current}`, [
+      { path: "action", message: `Cannot ${action} a product that is ${current}` },
+    ]);
+  }
+
+  doc.approval = {
+    status: nextState[action],
+    by: new Types.ObjectId(actor.id),
+    at: new Date(),
+    // Explicit: a submit/approve without a note clears a stale one —
+    // the note always describes the *current* state (history keeps the
+    // rest, in the activity log).
+    note,
+  };
+  await doc.save();
+
+  const activityAction =
+    action === "submit" ? "submitted" : action === "approve" ? "approved" : "rejected";
+  const description =
+    action === "submit"
+      ? `Resubmitted product ${doc.name} for approval`
+      : action === "approve"
+        ? `Approved product ${doc.name}`
+        : `Rejected product ${doc.name}`;
+
+  await recordActivity({
+    actor: actor.id,
+    actorRole: actor.role,
+    action: activityAction,
+    module: "products",
+    targetId: id,
+    targetModel: "Product",
+    description,
+    metadata: { approval: nextState[action], ...(note ? { note } : {}) },
+    ...requestMeta,
+  });
+
+  return { status: nextState[action], note };
 }
 
 /** Hard-deletes a product together with its images. */

@@ -252,6 +252,36 @@ export const setProductStatusSchema = z.object({
 
 export type SetProductStatusInput = z.infer<typeof setProductStatusSchema>;
 
+/**
+ * Approval workflow actions (Phase 9, S3).
+ *
+ * `submit` (rejected → pending) needs `products:update`; `approve` /
+ * `reject` (pending → approved/rejected) need `products:approve`.
+ * A rejection must say why — the note is the reviewer's feedback to
+ * whoever resubmits.
+ */
+export const approvalActionSchema = z
+  .object({
+    action: z.enum(["submit", "approve", "reject"]),
+    note: z
+      .string()
+      .trim()
+      .min(1, "Note cannot be empty")
+      .max(500, "Note is too long")
+      .optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.action === "reject" && value.note === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["note"],
+        message: "A rejection must explain why — add a note",
+      });
+    }
+  });
+
+export type ApprovalActionInput = z.infer<typeof approvalActionSchema>;
+
 /** `?q=&status=&category=&brand=&sort=&page=&limit=` for the dashboard table. */
 export const listAdminProductsQuerySchema = z.object({
   q: z.string().trim().max(200, "Search term is too long").optional(),
