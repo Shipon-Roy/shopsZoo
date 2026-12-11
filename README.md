@@ -78,14 +78,14 @@ All secrets live in `.env.local` (git-ignored). `.env.example` documents the key
 src/
 ├── app/
 │   ├── (auth)/           # Login / register pages          [Phase 2 ✅]
-│   ├── (store)/          # Storefront: home, listing, PDP, collections, cart, checkout, orders [Phase 3 ✅, Phase 5 ✅]
-│   ├── dashboard/        # Admin shell + product/taxonomy/orders modules  [Phase 2 ✅, Phase 4 ✅, Phase 5 ✅]
+│   ├── (store)/          # Storefront: home, listing, PDP, collections, cart, checkout, orders, reviews [Phase 3 ✅, Phase 5 ✅, Phase 6 ✅]
+│   ├── dashboard/        # Admin shell + product/taxonomy/orders/reviews modules  [Phase 2 ✅, Phase 4 ✅, Phase 5 ✅, Phase 6 ✅]
 │   └── api/              # Route Handlers (thin; logic lives in services)
-│       ├── admin/        # Permission-guarded CRUD (products, categories, brands, images, orders)
+│       ├── admin/        # Permission-guarded CRUD (products, categories, brands, images, orders, reviews)
 │       ├── cart/         # Guest + signed-in shopping cart
 │       ├── wishlist/     # Saved products (auth only)
 │       ├── orders/       # Customer order history / placement / cancel
-│       ├── products/     # Public catalogue + product detail
+│       ├── products/     # Public catalogue + product detail + reviews
 │       ├── categories/   # Public category list
 │       ├── brands/       # Public brand list
 │       └── images/       # Immutable product image binaries
@@ -97,10 +97,11 @@ src/
 │   ├── cart/             # Guest cookie plumbing (sz_guest)
 │   ├── catalog/          # Pure product filter/sort builders
 │   ├── orders/           # Pricing (computeTotals) + status state machine
+│   ├── reviews/          # Review moderation state machine
 │   ├── permissions/      # RBAC contract + assignability catalog
 │   ├── validations/      # Shared Zod schemas
 │   └── utils/            # cn, api-response, pagination, rate-limit, slug, format, query, redirect
-├── models/               # User, Role, Permission, ActivityLog, Category, Brand, Product, ProductImage, Cart, WishlistItem, Order, Counter
+├── models/               # User, Role, Permission, ActivityLog, Category, Brand, Product, ProductImage, Cart, WishlistItem, Order, Review, Counter
 ├── services/             # Business logic used by route handlers
 ├── hooks/                # Client hooks
 ├── types/                # Shared TypeScript types (incl. next-auth augmentation)
@@ -192,6 +193,28 @@ scripts/                  # seed-super-admin, seed-catalog, load-env, PNG genera
 | `GET /api/admin/orders/[id]` | Full order detail — `orders:view` |
 | `POST /api/admin/orders/[id]/status` | Advance / cancel (400 illegal or same status, 403 missing permission, 409 lost race) |
 
+## Reviews & ratings (Phase 6)
+
+- **Eligibility** — only a customer with a `delivered` order containing the product may review it; the qualifying `order` id is stored on the review for audit. One review per customer per product (unique `{ user, product }` index → `409`, including lost races).
+- **Moderation** — new reviews start `pending` and count towards nothing. The state machine lives in `src/lib/reviews/status.ts`: `pending → approved | rejected`, `approved → rejected`, `rejected → approved`; a no-op or illegal jump answers `400` (`details.allowed` lists the legal targets), and the write is conditional (`409` if someone else moderated first).
+- **Rollup** — `recomputeProductRating()` is the single writer of `Product.rating` (average rounded to 1 dp + count from **approved** reviews only), rebuilt after every approve/reject/delete — storefront stars, the `minRating` filter and the JSON-LD `aggregateRating` always read the same numbers.
+- **Public list** — approved reviews only, reviewer **display name only** (emails never leave the server), `newest` / `highest` / `lowest` sort, pagination.
+- **PDP UI** — summary card, sort links, review list, and an eligibility-aware write form: sign-in prompt for guests, "only customers who received it" notice for everyone else, "awaiting moderation" confirmation after submitting, RHF + Zod form for eligible buyers — streamed behind `<Suspense>`.
+- **Dashboard** — `/dashboard/reviews` queue (search by reviewer / product / text, status filter, pagination, approve/reject/delete controls) and `/dashboard/reviews/[id]` detail (qualifying order links to the order, product links to the storefront). Every moderation change writes an `activity_logs` row.
+- **RBAC** — `reviews:view` (read), `reviews:approve` (status transitions), `reviews:delete` (hard delete + rollup rebuild), enforced server-side; the UI only renders buttons the API would accept (built from the same state machine).
+- **Search polish** — the catalogue `q` now matches name, **description**, SKU and tags (the rating filter UI was already wired to the real rollup).
+
+### Reviews API surface
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/products/[slug]/reviews` | Approved reviews (`sort` = newest/highest/lowest, `page`, `limit`) |
+| `POST /api/products/[slug]/reviews` | Write one (auth; 403 not received, 409 duplicate, 201 → `pending`) |
+| `GET /api/admin/reviews` | Moderation queue (`q`, `status`, `page`, `limit`) — `reviews:view` |
+| `GET /api/admin/reviews/[id]` | Full detail + qualifying order — `reviews:view` |
+| `POST /api/admin/reviews/[id]/status` | Approve / reject (400 illegal or same status, 403 missing permission, 409 lost race) — `reviews:approve` |
+| `DELETE /api/admin/reviews/[id]` | Delete + rollup rebuild — `reviews:delete` |
+
 ## Authentication & RBAC
 
 - **Providers** — Auth.js (next-auth v4) credentials provider, bcrypt-hashed passwords, JWT sessions (7 days). No auth adapter: accounts live in our own `users` collection.
@@ -209,15 +232,17 @@ scripts/                  # seed-super-admin, seed-catalog, load-env, PNG genera
 
 | Layer | Location | Needs |
 |---|---|---|
-| Unit (212) | `src/lib/**`, `src/config/**` | nothing — pure functions |
+| Unit (237) | `src/lib/**`, `src/config/**` | nothing — pure functions |
 | Integration (21) | `src/test/integration.test.ts` | a MongoDB (see below) |
 | Integration (27) | `src/test/catalog.integration.test.ts` | a MongoDB (see below) |
 | Integration (39) | `src/test/admin-catalog.integration.test.ts` | a MongoDB (see below) |
 | Integration (23) | `src/test/cart-wishlist.integration.test.ts` | a MongoDB (see below) |
 | Integration (20) | `src/test/orders.integration.test.ts` | a MongoDB (see below) |
 | Integration (22) | `src/test/orders-admin.integration.test.ts` | a MongoDB (see below) |
+| Integration (18) | `src/test/reviews.integration.test.ts` | a MongoDB (see below) |
+| Integration (23) | `src/test/reviews-admin.integration.test.ts` | a MongoDB (see below) |
 
-**364 tests total.** The Phase 2 suite covers registration, password hashing, authentication, blocking, moderator CRUD, permission assignment and activity logging; the Phase 3 suite covers catalogue visibility (drafts/archived), filters, sorts, pagination, relation hydration and taxonomy counts; the Phase 4 suite covers permission-guarded product/category/brand CRUD, slug conflict rules, reference-checked deletes, status transitions, image upload validation (magic bytes, dimensions, size limit, per-product cap) and activity logging; the Phase 5 suites cover guest-cart cookie lifecycle + merge-on-sign-in, quantity clamping, wishlist duplicate/visibility rules, checkout pricing (server-owned money, free-shipping threshold), atomic stock decrement with compensating restock, order placement/ownership/cancellation, and the admin orders RBAC matrix (`orders:view` / `update_status` / `cancel`) with transition legality — all against a real database.
+**430 tests total.** The Phase 2 suite covers registration, password hashing, authentication, blocking, moderator CRUD, permission assignment and activity logging; the Phase 3 suite covers catalogue visibility (drafts/archived), filters, sorts, pagination, relation hydration and taxonomy counts; the Phase 4 suite covers permission-guarded product/category/brand CRUD, slug conflict rules, reference-checked deletes, status transitions, image upload validation (magic bytes, dimensions, size limit, per-product cap) and activity logging; the Phase 5 suites cover guest-cart cookie lifecycle + merge-on-sign-in, quantity clamping, wishlist duplicate/visibility rules, checkout pricing (server-owned money, free-shipping threshold), atomic stock decrement with compensating restock, order placement/ownership/cancellation, and the admin orders RBAC matrix (`orders:view` / `update_status` / `cancel`) with transition legality; the Phase 6 suites cover review eligibility (delivered-order proof, one-per-product 409), the moderation state machine (no-op / illegal-jump 400, lost-race 409), the approve-only `Product.rating` rollup, public approved-only lists without email leaks, and the reviews RBAC matrix (`reviews:view` / `approve` / `delete`) — all against a real database.
 
 The suites wipe only their own collections, but they share one test database, so `vitest.config.mts` sets `fileParallelism: false` and the files run sequentially (adding a suite that runs in parallel would let it wipe another suite's rows mid-run).
 
@@ -236,10 +261,11 @@ MongoDB for integration tests, in order of preference:
 | 3 | Storefront (home, listing, search, filters, details) | ✅ |
 | 4 | Product / category / brand management | ✅ |
 | 5 | Cart, wishlist, checkout, COD orders | ✅ |
-| 6 | Courier integration (adapter pattern) | ⬜ |
-| 7 | Customers, reviews, notifications, analytics, logs | ⬜ |
-| 8 | Version history, approval workflow, scheduled publishing | ⬜ |
-| 9 | Testing & deployment | ⬜ |
+| 6 | Reviews & ratings, search polish | ✅ |
+| 7 | Courier integration (adapter pattern) | ⬜ |
+| 8 | Customers, notifications, analytics, activity logs | ⬜ |
+| 9 | Version history, approval workflow, scheduled publishing | ⬜ |
+| 10 | Testing & deployment | ⬜ |
 
 ## License
 
