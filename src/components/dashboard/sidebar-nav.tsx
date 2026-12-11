@@ -50,6 +50,8 @@ const NAV_ITEMS: NavItem[] = [
 interface SidebarNavProps {
   /** Modules the signed-in user may access (computed on the server). */
   modules: PermissionModule[];
+  /** Unread notification count for the badge (0 hides it). */
+  unread?: number;
   /** `horizontal` renders the mobile top bar variant. */
   variant?: "vertical" | "horizontal";
   onNavigate?: () => void;
@@ -62,7 +64,12 @@ interface SidebarNavProps {
  * ever sees the sections the Super Admin granted. This is presentation only —
  * the server rejects unauthorized API calls regardless of what is rendered.
  */
-export function SidebarNav({ modules, variant = "vertical", onNavigate }: SidebarNavProps) {
+export function SidebarNav({
+  modules,
+  unread = 0,
+  variant = "vertical",
+  onNavigate,
+}: SidebarNavProps) {
   const pathname = usePathname();
 
   const visible = NAV_ITEMS.filter(
@@ -72,6 +79,21 @@ export function SidebarNav({ modules, variant = "vertical", onNavigate }: Sideba
   /** The Overview link must not light up for every nested dashboard URL. */
   const isActive = (href: string) =>
     pathname === href || (href !== "/dashboard" && pathname.startsWith(`${href}/`));
+
+  /** Unread pill — only the Notifications entry ever carries one. */
+  const renderBadge = (item: NavItem) =>
+    item.href === "/dashboard/notifications" && unread > 0 ? (
+      <span
+        className={
+          variant === "horizontal"
+            ? "inline-flex min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-[10px] font-semibold tabular-nums text-primary-foreground"
+            : "ml-auto inline-flex min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-[10px] font-semibold tabular-nums text-primary-foreground"
+        }
+        aria-label={`${unread} unread notifications`}
+      >
+        {unread > 99 ? "99+" : unread}
+      </span>
+    ) : null;
 
   if (variant === "horizontal") {
     return (
@@ -96,6 +118,7 @@ export function SidebarNav({ modules, variant = "vertical", onNavigate }: Sideba
             >
               <item.icon className="size-4" />
               {item.label}
+              {renderBadge(item)}
             </Link>
           );
         })}
@@ -122,6 +145,7 @@ export function SidebarNav({ modules, variant = "vertical", onNavigate }: Sideba
           >
             <item.icon className="size-4" />
             {item.label}
+            {renderBadge(item)}
           </Link>
         );
       })}

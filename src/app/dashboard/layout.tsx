@@ -7,8 +7,9 @@ import { SidebarNav } from "@/components/dashboard/sidebar-nav";
 import { APP_NAME } from "@/config/constants";
 import { loadAuthContext } from "@/lib/auth/guards";
 import type { UserRole } from "@/lib/auth/types";
-import { modulesAccessibleBy, type PermissionModule } from "@/lib/permissions";
+import { modulesAccessibleBy, hasPermission, type PermissionModule } from "@/lib/permissions";
 import { Badge } from "@/components/ui/badge";
+import { unreadCount } from "@/services/notifications.service";
 
 const ROLE_LABEL: Record<UserRole, string> = {
   super_admin: "Super Admin",
@@ -51,6 +52,17 @@ async function DashboardShell({ children }: { children: ReactNode }) {
 
   const modules: PermissionModule[] = modulesAccessibleBy(user.role, user.permissions);
 
+  // Sidebar badge: only for staff who may actually open the inbox, and
+  // a badge failure must never take the whole shell down.
+  let unreadNotifications = 0;
+  if (hasPermission(user.role, user.permissions, "notifications", "view")) {
+    try {
+      unreadNotifications = await unreadCount(user.id);
+    } catch {
+      unreadNotifications = 0;
+    }
+  }
+
   return (
     <div className="flex min-h-screen flex-col md:flex-row">
       {/* Desktop sidebar */}
@@ -63,7 +75,7 @@ async function DashboardShell({ children }: { children: ReactNode }) {
         </div>
 
         <div className="flex-1 overflow-y-auto py-3">
-          <SidebarNav modules={modules} />
+          <SidebarNav modules={modules} unread={unreadNotifications} />
         </div>
 
         <div className="border-t px-3 py-3">
@@ -87,7 +99,7 @@ async function DashboardShell({ children }: { children: ReactNode }) {
           <SignOutButton />
         </div>
         <div className="border-t">
-          <SidebarNav modules={modules} variant="horizontal" />
+          <SidebarNav modules={modules} unread={unreadNotifications} variant="horizontal" />
         </div>
       </div>
 

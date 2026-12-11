@@ -19,8 +19,12 @@ import type {
 } from "@/lib/validations/order.schema";
 
 import { recordActivity } from "./activity-log.service";
+import { notifyStaff } from "./notifications.service";
 import { toImageDTO, type ProductImageDTO } from "./products.service";
 import { getShipmentByOrder, type ShipmentView } from "./shipments.service";
+
+/** Stock at or below this after an order triggers a low-stock alert. */
+const LOW_STOCK_THRESHOLD = 5;
 
 /**
  * Customer order service (Phase 5 — cash on delivery).
@@ -368,6 +372,43 @@ export async function placeOrder(
 
   // View building happens after the compensation window: a hydration
   // hiccup must never restock an order that actually exists.
+  //
+  // Phase 8: the staff inbox learns about the order (and any line that
+  // dropped to the low-stock threshold). notifyStaff never throws, so
+  // a notification hiccup cannot fail a committed order.
+  await notifyStaff({
+    type: "order_placed",
+    title: `New order ${order.orderNumber}`,
+    body: `${items.length} item${items.length === 1 ? "" : "s"} · ৳${totals.total} · cash on delivery`,
+    link: `/dashboard/orders/${order._id}`,
+    metadata: {
+      orderId: order._id.toString(),
+      orderNumber: order.orderNumber,
+      total: totals.total,
+    },
+  });
+
+  const lowStock = await Product.find({
+    _id: { $in: lines.map((line) => line.product._id) },
+    stock: { $lte: LOW_STOCK_THRESHOLD },
+  })
+    .select("name stock slug")
+    .lean();
+
+  for (const product of lowStock) {
+    await notifyStaff({
+      type: "low_stock",
+      title: `Low stock: ${product.name}`,
+      body: `Only ${product.stock} unit${product.stock === 1 ? "" : "s"} left after order ${order.orderNumber}.`,
+      link: "/dashboard/products",
+      metadata: {
+        productId: product._id.toString(),
+        stock: product.stock,
+        orderNumber: order.orderNumber,
+      },
+    });
+  }
+
   return toDetail(order);
 }
 
@@ -526,6 +567,18 @@ export async function cancelOrder(
     description: `Customer cancelled order ${updated.orderNumber}`,
     metadata: { from: "pending", to: "cancelled", by: "customer" },
     ...meta,
+  });
+
+  await notifyStaff({
+    type: "order_cancelled",
+    title: `Order ${updated.orderNumber} cancelled`,
+    body: `${actor.name} cancelled this order before it was confirmed.`,
+    link: `/dashboard/orders/${updated._id}`,
+    metadata: {
+      orderId: updated._id.toString(),
+      orderNumber: updated.orderNumber,
+      by: "customer",
+    },
   });
 
   return toDetail(updated);

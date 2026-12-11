@@ -12,6 +12,8 @@ import { Product } from "@/models/Product";
 import { Review } from "@/models/Review";
 import { User } from "@/models/User";
 
+import { notifyStaff } from "./notifications.service";
+
 /**
  * Review service (Phase 6).
  *
@@ -121,7 +123,7 @@ export async function createReview(
 ): Promise<ReviewView> {
   await connectDB();
 
-  const product = await Product.findById(productId).select("_id").lean();
+  const product = await Product.findById(productId).select("_id name").lean();
   if (!product) throw new NotFoundError("Product");
 
   const deliveredOrder = await findDeliveredOrder(userId, productId);
@@ -141,6 +143,18 @@ export async function createReview(
       title: input.title,
       body: input.body,
       status: "pending",
+    });
+
+    await notifyStaff({
+      type: "review_pending",
+      title: `New ${input.rating}-star review for ${product.name}`,
+      body: input.title || `“${input.body.slice(0, 120)}”`,
+      link: "/dashboard/reviews",
+      metadata: {
+        reviewId: doc._id.toString(),
+        productId,
+        rating: input.rating,
+      },
     });
 
     return toReviewView(doc, await reviewerName(userId));

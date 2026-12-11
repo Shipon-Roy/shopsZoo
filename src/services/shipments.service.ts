@@ -18,6 +18,7 @@ import { Shipment, type ShipmentSchemaType } from "@/models/Shipment";
 import type { PaginationMeta } from "@/types/api";
 
 import { recordActivity } from "./activity-log.service";
+import { notifyStaff } from "./notifications.service";
 
 /**
  * Shipment operations (Phase 7).
@@ -377,6 +378,25 @@ export async function updateShipmentStatus(
     },
     ...meta,
   });
+
+  if (to === "failed") {
+    await notifyStaff({
+      type: "delivery_failed",
+      title: order?.orderNumber
+        ? `Delivery failed — ${order.orderNumber}`
+        : "Delivery failed",
+      body: `Shipment ${shipment.trackingNumber} could not be delivered${
+        input.note ? `: ${input.note}` : "."
+      }`,
+      link: "/dashboard/shipments",
+      metadata: {
+        shipmentId,
+        trackingNumber: shipment.trackingNumber,
+        orderNumber: order?.orderNumber,
+        note: input.note,
+      },
+    });
+  }
 
   return toView(updated as unknown as ShipmentSchemaType);
 }

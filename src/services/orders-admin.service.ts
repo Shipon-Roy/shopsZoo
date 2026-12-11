@@ -15,6 +15,7 @@ import type {
 } from "@/lib/validations/order.schema";
 
 import { recordActivity } from "./activity-log.service";
+import { notifyStaff } from "./notifications.service";
 import {
   restockOrderItems,
   toDetail,
@@ -236,6 +237,20 @@ export async function updateOrderStatus(
     metadata: { from, to, note: input.note },
     ...meta,
   });
+
+  if (to === "cancelled") {
+    await notifyStaff({
+      type: "order_cancelled",
+      title: `Order ${updated.orderNumber} cancelled`,
+      body: `Cancelled by staff (${actor.name}).`,
+      link: `/dashboard/orders/${updated._id}`,
+      metadata: {
+        orderId: updated._id.toString(),
+        orderNumber: updated.orderNumber,
+        by: "staff",
+      },
+    });
+  }
 
   return getOrderAdmin(orderId);
 }
