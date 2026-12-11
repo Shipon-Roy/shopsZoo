@@ -107,3 +107,29 @@ export type ReviewStatus = (typeof REVIEW_STATUSES)[number];
 export const REVIEW_SORT_OPTIONS = ["newest", "highest", "lowest"] as const;
 
 export type ReviewSort = (typeof REVIEW_SORT_OPTIONS)[number];
+
+/**
+ * Shipment lifecycle (Phase 7). `booked` → `in_transit` →
+ * `out_for_delivery` → `delivered`; `failed` is recoverable back to
+ * `in_transit`. Legal moves live in `src/lib/shipments/status.ts` so
+ * the API, the dashboard and the tests share one map.
+ */
+export const SHIPMENT_STATUSES = [
+  "booked",
+  "in_transit",
+  "out_for_delivery",
+  "delivered",
+  "failed",
+] as const;
+
+export type ShipmentStatus = (typeof SHIPMENT_STATUSES)[number];
+
+/**
+ * Courier providers the adapter registry (`src/lib/couriers`) can book
+ * with. `manual` (in-house delivery — no external API) is the only
+ * implementation today; the enum is the extension point for real
+ * providers. Fake integrations are excluded by design.
+ */
+export const SHIPMENT_COURIERS = ["manual"] as const;
+
+export type ShipmentCourier = (typeof SHIPMENT_COURIERS)[number];
