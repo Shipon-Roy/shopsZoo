@@ -20,6 +20,7 @@ import type {
 
 import { recordActivity } from "./activity-log.service";
 import { toImageDTO, type ProductImageDTO } from "./products.service";
+import { getShipmentByOrder, type ShipmentView } from "./shipments.service";
 
 /**
  * Customer order service (Phase 5 — cash on delivery).
@@ -76,6 +77,8 @@ export interface OrderDetailView extends OrderSummaryView {
   shippingAddress: ShippingAddress;
   note?: string;
   statusHistory: OrderStatusEntryView[];
+  /** Courier shipment booked for this order, or `null` (Phase 7). */
+  shipment: ShipmentView | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -167,6 +170,7 @@ export async function toDetail(
       byName: entry.byName,
       note: entry.note,
     })),
+    shipment: await getShipmentByOrder(doc._id.toString()),
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
   };
