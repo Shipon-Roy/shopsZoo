@@ -30,7 +30,7 @@ import {
 
 // This suite may run against a remote test database (Atlas); allow for
 // network latency that the default 5s/10s timeouts don't cover.
-vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 /**
  * Phase 5 integration tests: cart + wishlist against a real MongoDB.

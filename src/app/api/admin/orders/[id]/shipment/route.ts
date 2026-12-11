@@ -3,7 +3,7 @@ import type { NextRequest } from "next/server";
 import { requirePermission } from "@/lib/auth/guards";
 import { withApiHandler } from "@/lib/errors/handler";
 import { idParamSchema } from "@/lib/validations/admin.schema";
-import { ok } from "@/lib/utils/api-response";
+import { created } from "@/lib/utils/api-response";
 import { getRequestMeta } from "@/lib/utils/request-meta";
 import { bookShipmentSchema } from "@/lib/validations/shipment.schema";
 import { bookShipment } from "@/services/shipments.service";
@@ -28,5 +28,5 @@ export const POST = withApiHandler(async (req: NextRequest, ctx: Ctx) => {
   const body: unknown = await req.json();
   const input = bookShipmentSchema.parse(body);
 
-  return ok(await bookShipment(id, input, actor, getRequestMeta(req)));
+  return created(await bookShipment(id, input, actor, getRequestMeta(req)));
 });

@@ -79,9 +79,9 @@ src/
 ├── app/
 │   ├── (auth)/           # Login / register pages          [Phase 2 ✅]
 │   ├── (store)/          # Storefront: home, listing, PDP, collections, cart, checkout, orders, reviews [Phase 3 ✅, Phase 5 ✅, Phase 6 ✅]
-│   ├── dashboard/        # Admin shell + product/taxonomy/orders/reviews modules  [Phase 2 ✅, Phase 4 ✅, Phase 5 ✅, Phase 6 ✅]
+│   ├── dashboard/        # Admin shell + product/taxonomy/orders/reviews/shipments modules  [Phase 2 ✅, Phase 4 ✅, Phase 5 ✅, Phase 6 ✅, Phase 7 ✅]
 │   └── api/              # Route Handlers (thin; logic lives in services)
-│       ├── admin/        # Permission-guarded CRUD (products, categories, brands, images, orders, reviews)
+│       ├── admin/        # Permission-guarded CRUD (products, categories, brands, images, orders, reviews, shipments)
 │       ├── cart/         # Guest + signed-in shopping cart
 │       ├── wishlist/     # Saved products (auth only)
 │       ├── orders/       # Customer order history / placement / cancel
@@ -97,11 +97,13 @@ src/
 │   ├── cart/             # Guest cookie plumbing (sz_guest)
 │   ├── catalog/          # Pure product filter/sort builders
 │   ├── orders/           # Pricing (computeTotals) + status state machine
+│   ├── shipments/        # Courier shipment state machine
+│   ├── couriers/         # Courier adapter contract + registry (manual in-house)
 │   ├── reviews/          # Review moderation state machine
 │   ├── permissions/      # RBAC contract + assignability catalog
 │   ├── validations/      # Shared Zod schemas
 │   └── utils/            # cn, api-response, pagination, rate-limit, slug, format, query, redirect
-├── models/               # User, Role, Permission, ActivityLog, Category, Brand, Product, ProductImage, Cart, WishlistItem, Order, Review, Counter
+├── models/               # User, Role, Permission, ActivityLog, Category, Brand, Product, ProductImage, Cart, WishlistItem, Order, Shipment, Review, Counter
 ├── services/             # Business logic used by route handlers
 ├── hooks/                # Client hooks
 ├── types/                # Shared TypeScript types (incl. next-auth augmentation)
@@ -215,6 +217,24 @@ scripts/                  # seed-super-admin, seed-catalog, load-env, PNG genera
 | `POST /api/admin/reviews/[id]/status` | Approve / reject (400 illegal or same status, 403 missing permission, 409 lost race) — `reviews:approve` |
 | `DELETE /api/admin/reviews/[id]` | Delete + rollup rebuild — `reviews:delete` |
 
+## Courier integration (Phase 7)
+
+- **Adapter pattern** — `src/lib/couriers/` defines the `CourierAdapter` contract (`isAvailable()`, `book()`, optional `trackingUrl()`) and a registry keyed by `SHIPMENT_COURIERS`. The only implementation today is `manual` (in-house delivery): no network call — it mints a local tracking number (`SZ-` + 16 hex chars) and staff advance the status by hand. A unit-tested exhaustiveness guard keeps constants and adapters in lockstep. **No fake integrations**: a provider that is not integrated reports `isAvailable() === false` instead of pretending to ship.
+- **Booking** — `POST /api/admin/orders/[id]/shipment` (needs `orders:create_shipment`) books from the order server-side: recipient, address and COD amount (the order total for cash on delivery) never come from the request body. Preconditions: the order must be `confirmed` or later (`400` for `pending`), never terminal (`400` for `delivered`/`cancelled`), and at most one shipment per order (`409`, including the lost race on the unique `order` index → `E11000`).
+- **State machine** — `src/lib/shipments/status.ts`: `booked → in_transit → out_for_delivery → delivered`, with `failed` reachable from any active state and `failed → in_transit` to retry; `delivered` is terminal and stamps `deliveredAt`. A no-op or illegal jump answers `400` with `details.allowed`, and every status write is conditional (`409` if someone else moved it first). The request schema never accepts `booked` — that is the state a shipment is *created* in.
+- **Two independent machines** — the shipment lifecycle deliberately does **not** drive the order status (and vice versa): a shipment records what the courier did, an order records what the store confirmed. Staff advance both; nothing couples them implicitly.
+- **Queue** — `/dashboard/shipments` (search by tracking number / courier / order number, status filter, pagination, inline status controls) behind `courier:view`; the status buttons render only with `courier:manage_delivery`. The order detail page carries a shipment panel: booking gated by `orders:create_shipment`, timeline + status control gated by `courier:manage_delivery`, and honest states for pending orders ("confirm first") and terminal ones.
+- **Customer tracking** — the shipment is embedded in the shared order detail view (`toDetail`), so the admin detail API and `/orders/[orderNumber]` render from one source of truth — there is no separate track endpoint. The customer card shows courier, tracking number and the status timeline; an order without a shipment says so instead of faking a status.
+- **Audit** — bookings and every status change write an `activity_logs` row (`module: "courier"`).
+
+### Courier API surface
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/admin/orders/[id]/shipment` | Book `{ courier? }` (400 unconfirmed / terminal, 404 unknown order, 409 duplicate) — `orders:create_shipment` |
+| `GET /api/admin/shipments` | Queue (`q` = tracking / courier / order #, `status`, `page`, `limit`) — `courier:view` |
+| `POST /api/admin/shipments/[id]/status` | Advance status (400 no-op / illegal with `details.allowed`, 404, 409 lost race) — `courier:manage_delivery` |
+
 ## Authentication & RBAC
 
 - **Providers** — Auth.js (next-auth v4) credentials provider, bcrypt-hashed passwords, JWT sessions (7 days). No auth adapter: accounts live in our own `users` collection.
@@ -232,7 +252,7 @@ scripts/                  # seed-super-admin, seed-catalog, load-env, PNG genera
 
 | Layer | Location | Needs |
 |---|---|---|
-| Unit (237) | `src/lib/**`, `src/config/**` | nothing — pure functions |
+| Unit (251) | `src/lib/**`, `src/config/**` | nothing — pure functions |
 | Integration (21) | `src/test/integration.test.ts` | a MongoDB (see below) |
 | Integration (27) | `src/test/catalog.integration.test.ts` | a MongoDB (see below) |
 | Integration (39) | `src/test/admin-catalog.integration.test.ts` | a MongoDB (see below) |
@@ -241,8 +261,9 @@ scripts/                  # seed-super-admin, seed-catalog, load-env, PNG genera
 | Integration (22) | `src/test/orders-admin.integration.test.ts` | a MongoDB (see below) |
 | Integration (18) | `src/test/reviews.integration.test.ts` | a MongoDB (see below) |
 | Integration (23) | `src/test/reviews-admin.integration.test.ts` | a MongoDB (see below) |
+| Integration (28) | `src/test/shipments.integration.test.ts` | a MongoDB (see below) |
 
-**430 tests total.** The Phase 2 suite covers registration, password hashing, authentication, blocking, moderator CRUD, permission assignment and activity logging; the Phase 3 suite covers catalogue visibility (drafts/archived), filters, sorts, pagination, relation hydration and taxonomy counts; the Phase 4 suite covers permission-guarded product/category/brand CRUD, slug conflict rules, reference-checked deletes, status transitions, image upload validation (magic bytes, dimensions, size limit, per-product cap) and activity logging; the Phase 5 suites cover guest-cart cookie lifecycle + merge-on-sign-in, quantity clamping, wishlist duplicate/visibility rules, checkout pricing (server-owned money, free-shipping threshold), atomic stock decrement with compensating restock, order placement/ownership/cancellation, and the admin orders RBAC matrix (`orders:view` / `update_status` / `cancel`) with transition legality; the Phase 6 suites cover review eligibility (delivered-order proof, one-per-product 409), the moderation state machine (no-op / illegal-jump 400, lost-race 409), the approve-only `Product.rating` rollup, public approved-only lists without email leaks, and the reviews RBAC matrix (`reviews:view` / `approve` / `delete`) — all against a real database.
+**472 tests total.** The Phase 2 suite covers registration, password hashing, authentication, blocking, moderator CRUD, permission assignment and activity logging; the Phase 3 suite covers catalogue visibility (drafts/archived), filters, sorts, pagination, relation hydration and taxonomy counts; the Phase 4 suite covers permission-guarded product/category/brand CRUD, slug conflict rules, reference-checked deletes, status transitions, image upload validation (magic bytes, dimensions, size limit, per-product cap) and activity logging; the Phase 5 suites cover guest-cart cookie lifecycle + merge-on-sign-in, quantity clamping, wishlist duplicate/visibility rules, checkout pricing (server-owned money, free-shipping threshold), atomic stock decrement with compensating restock, order placement/ownership/cancellation, and the admin orders RBAC matrix (`orders:view` / `update_status` / `cancel`) with transition legality; the Phase 6 suites cover review eligibility (delivered-order proof, one-per-product 409), the moderation state machine (no-op / illegal-jump 400, lost-race 409), the approve-only `Product.rating` rollup, public approved-only lists without email leaks, and the reviews RBAC matrix (`reviews:view` / `approve` / `delete`); the Phase 7 suites cover the courier adapter registry (exhaustiveness, honest availability, unique tracking numbers), the shipment state machine (stage skipping, terminal `delivered`, `deliveredAt`), booking preconditions (pending/terminal 400, duplicate 409 incl. the lost race), queue filters (status, tracking/order-number search, regex-literal `q`), shipment embedding in both order detail views, and the shipment RBAC matrix (`orders:create_shipment` / `courier:view` / `courier:manage_delivery`) — all against a real database.
 
 The suites wipe only their own collections, but they share one test database, so `vitest.config.mts` sets `fileParallelism: false` and the files run sequentially (adding a suite that runs in parallel would let it wipe another suite's rows mid-run).
 
@@ -262,7 +283,7 @@ MongoDB for integration tests, in order of preference:
 | 4 | Product / category / brand management | ✅ |
 | 5 | Cart, wishlist, checkout, COD orders | ✅ |
 | 6 | Reviews & ratings, search polish | ✅ |
-| 7 | Courier integration (adapter pattern) | ⬜ |
+| 7 | Courier integration (adapter pattern) | ✅ |
 | 8 | Customers, notifications, analytics, activity logs | ⬜ |
 | 9 | Version history, approval workflow, scheduled publishing | ⬜ |
 | 10 | Testing & deployment | ⬜ |
