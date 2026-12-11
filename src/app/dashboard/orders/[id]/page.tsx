@@ -5,6 +5,7 @@ import { Suspense } from "react";
 
 import { AccessDenied } from "@/components/dashboard/access-denied";
 import { OrderStatusControl } from "@/components/dashboard/order-status-control";
+import { ShipmentPanel } from "@/components/dashboard/shipment-panel";
 import { OrderStatusBadge } from "@/components/store/order-status-badge";
 import {
   Card,
@@ -57,6 +58,8 @@ async function OrderDetail({ params }: PageProps) {
   const { actor } = access;
   const canUpdate = hasPermission(actor.role, actor.permissions, "orders", "update_status");
   const canCancel = hasPermission(actor.role, actor.permissions, "orders", "cancel");
+  const canBook = hasPermission(actor.role, actor.permissions, "orders", "create_shipment");
+  const canManage = hasPermission(actor.role, actor.permissions, "courier", "manage_delivery");
 
   const { id } = await params;
   // A malformed id is a 404, not a database cast error.
@@ -202,6 +205,15 @@ async function OrderDetail({ params }: PageProps) {
               </ol>
             </CardContent>
           </Card>
+
+          {/* --- shipment ------------------------------------------- */}
+          <ShipmentPanel
+            orderId={order.id}
+            orderStatus={order.status}
+            shipment={order.shipment}
+            canBook={canBook}
+            canManage={canManage}
+          />
         </div>
 
         {/* --- side cards ------------------------------------------- */}
