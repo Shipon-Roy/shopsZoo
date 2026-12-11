@@ -9,6 +9,7 @@ import { notFound } from "next/navigation";
 import { CancelOrderButton } from "@/components/store/cancel-order-button";
 import { OrderStatusBadge } from "@/components/store/order-status-badge";
 import { PageSkeleton } from "@/components/store/skeletons";
+import { ShipmentCard } from "@/components/store/shipment-card";
 import { SignInPrompt } from "@/components/store/sign-in-prompt";
 import { getSessionUser } from "@/lib/auth/session";
 import { NotFoundError } from "@/lib/errors/api-error";
@@ -180,6 +181,8 @@ async function OrderDetailSection({ params }: PageProps) {
               ))}
             </ol>
           </section>
+          {/* --- delivery tracking ------------------------------------ */}
+          <ShipmentCard shipment={order.shipment} />
         </div>
 
         {/* --- summary + address ------------------------------------ */}
