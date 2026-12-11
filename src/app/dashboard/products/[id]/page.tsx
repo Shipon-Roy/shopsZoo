@@ -8,6 +8,7 @@ import { DeleteAction } from "@/components/dashboard/delete-action";
 import { ImageManager } from "@/components/dashboard/image-manager";
 import { ProductForm } from "@/components/dashboard/product-form";
 import { ProductStatusControl } from "@/components/dashboard/product-status-control";
+import { VersionRestoreAction } from "@/components/dashboard/version-restore-action";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,
@@ -18,27 +19,41 @@ import {
 } from "@/components/ui/card";
 import { checkModuleAccess } from "@/lib/auth/guards";
 import { hasPermission } from "@/lib/permissions";
+import { formatPrice } from "@/lib/utils/format";
 import { objectIdSchema } from "@/lib/validations/common";
+import { parseProductVersionsQuery } from "@/lib/validations/product-version.schema";
 import {
   getProductAdmin,
   loadProductFormOptions,
 } from "@/services/product-admin.service";
+import { listProductVersions, type VersionChangeType } from "@/services/product-versions.service";
 
 export const metadata = { title: "Edit product" };
 
+/** Versions shown per page on the history card. */
+const VERSIONS_PER_PAGE = 10;
+
+const VERSION_CHANGE_LABEL: Record<VersionChangeType, string> = {
+  created: "Created",
+  updated: "Updated",
+  status_changed: "Status changed",
+  restored: "Restored",
+};
+
 interface PageProps {
   params: Promise<{ id: string }>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }
 
-export default function ProductDetailPage({ params }: PageProps) {
+export default function ProductDetailPage({ params, searchParams }: PageProps) {
   return (
     <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}>
-      <ProductDetail params={params} />
+      <ProductDetail params={params} searchParams={searchParams} />
     </Suspense>
   );
 }
 
-async function ProductDetail({ params }: PageProps) {
+async function ProductDetail({ params, searchParams }: PageProps) {
   const access = await checkModuleAccess("products", "update");
   if (access.status === "unauthenticated") redirect("/login");
   if (access.status === "forbidden") {
@@ -62,6 +77,14 @@ async function ProductDetail({ params }: PageProps) {
     loadProductFormOptions(),
   ]);
   if (!product) notFound();
+
+  // Version history: lenient `?page=` parse so a hand-edited URL degrades
+  // to page 1 instead of breaking the edit page.
+  const versionQuery = parseProductVersionsQuery((await searchParams) ?? {});
+  const versions = await listProductVersions(id, {
+    page: versionQuery.page,
+    limit: VERSIONS_PER_PAGE,
+  });
 
   return (
     <div className="space-y-4">
@@ -119,6 +142,128 @@ async function ProductDetail({ params }: PageProps) {
                 images={product.images}
                 canEdit
               />
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Version history</CardTitle>
+              <CardDescription>
+                Every create, edit, status change and restore — newest first.
+                Restoring re-applies a snapshot as a new version; history is
+                never rewritten.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {versions.items.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  No history recorded yet.
+                </p>
+              ) : (
+                versions.items.map((entry) => (
+                  <div key={entry.id} className="rounded-md border p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant="outline">v{entry.version}</Badge>
+                        <Badge variant="secondary">
+                          {VERSION_CHANGE_LABEL[entry.changeType]}
+                        </Badge>
+                      </div>
+                      <span className="text-xs text-muted-foreground">
+                        {entry.changedBy ? entry.changedBy.name : "System"} ·{" "}
+                        {new Date(entry.createdAt).toLocaleString("en-GB")}
+                      </span>
+                    </div>
+
+                    {entry.changedFields.length > 0 ? (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Changed: {entry.changedFields.join(", ")}
+                      </p>
+                    ) : null}
+                    {entry.note ? (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {entry.note}
+                      </p>
+                    ) : null}
+
+                    <details className="mt-2">
+                      <summary className="cursor-pointer text-xs text-muted-foreground">
+                        Snapshot
+                      </summary>
+                      <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-xs sm:grid-cols-3">
+                        <dt className="text-muted-foreground">Name</dt>
+                        <dd className="break-all">{entry.snapshot.name}</dd>
+                        <dt className="text-muted-foreground">Slug</dt>
+                        <dd className="break-all">{entry.snapshot.slug}</dd>
+                        <dt className="text-muted-foreground">Price</dt>
+                        <dd className="tabular-nums">
+                          {formatPrice(entry.snapshot.price)}
+                          {entry.snapshot.compareAtPrice
+                            ? ` (was ${formatPrice(entry.snapshot.compareAtPrice)})`
+                            : ""}
+                        </dd>
+                        <dt className="text-muted-foreground">Stock</dt>
+                        <dd className="tabular-nums">{entry.snapshot.stock}</dd>
+                        <dt className="text-muted-foreground">Status</dt>
+                        <dd>{entry.snapshot.status}</dd>
+                        <dt className="text-muted-foreground">SKU</dt>
+                        <dd>{entry.snapshot.sku ?? "—"}</dd>
+                        <dt className="text-muted-foreground">Category</dt>
+                        <dd>{entry.snapshot.categoryName ?? "—"}</dd>
+                        <dt className="text-muted-foreground">Brand</dt>
+                        <dd>{entry.snapshot.brandName ?? "—"}</dd>
+                        <dt className="text-muted-foreground">Featured</dt>
+                        <dd>{entry.snapshot.isFeatured ? "Yes" : "No"}</dd>
+                        <dt className="text-muted-foreground">Tags</dt>
+                        <dd className="break-all">
+                          {entry.snapshot.tags.length > 0
+                            ? entry.snapshot.tags.join(", ")
+                            : "—"}
+                        </dd>
+                      </dl>
+                      <p className="mt-2 whitespace-pre-wrap text-xs text-muted-foreground">
+                        {entry.snapshot.description}
+                      </p>
+                    </details>
+
+                    <div className="mt-2">
+                      <VersionRestoreAction
+                        productId={product.id}
+                        versionId={entry.id}
+                        version={entry.version}
+                      />
+                    </div>
+                  </div>
+                ))
+              )}
+
+              {versions.meta.totalPages > 1 ? (
+                <div className="flex items-center justify-between text-xs">
+                  {versions.meta.hasPrevPage ? (
+                    <Link
+                      href={`/dashboard/products/${product.id}?page=${versionQuery.page - 1}`}
+                      className="text-muted-foreground hover:text-foreground"
+                    >
+                      Previous
+                    </Link>
+                  ) : (
+                    <span />
+                  )}
+                  <span className="text-muted-foreground">
+                    Page {versions.meta.page} of {versions.meta.totalPages}
+                  </span>
+                  {versions.meta.hasNextPage ? (
+                    <Link
+                      href={`/dashboard/products/${product.id}?page=${versionQuery.page + 1}`}
+                      className="text-muted-foreground hover:text-foreground"
+                    >
+                      Next
+                    </Link>
+                  ) : (
+                    <span />
+                  )}
+                </div>
+              ) : null}
             </CardContent>
           </Card>
         </div>

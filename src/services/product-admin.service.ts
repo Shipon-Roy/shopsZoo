@@ -22,6 +22,7 @@ import type { PaginationMeta } from "@/types/api";
 
 import { recordActivity } from "./activity-log.service";
 import { purgeProductFromCarts } from "./cart.service";
+import { recordProductVersion, snapshotOfProduct } from "./product-versions.service";
 import {
   toImageDTO,
   type ProductImageDTO,
@@ -335,6 +336,16 @@ export async function createProduct(
     ...requestMeta,
   });
 
+  // Version history: the first row captures every snapshot field.
+  const snapshot = snapshotOfProduct(doc);
+  await recordProductVersion({
+    productId: id,
+    changeType: "created",
+    changedFields: Object.keys(snapshot),
+    changedBy: actor.id,
+    snapshot,
+  });
+
   return hydrateById(id);
 }
 
@@ -456,6 +467,16 @@ export async function updateProduct(
     ...requestMeta,
   });
 
+  // Version history: only real changes produce a row (a no-op update
+  // returns before the save above and never reaches this point).
+  await recordProductVersion({
+    productId: id,
+    changeType: "updated",
+    changedFields,
+    changedBy: actor.id,
+    snapshot: snapshotOfProduct(doc),
+  });
+
   return hydrateById(id);
 }
 
@@ -489,6 +510,16 @@ export async function setProductStatus(
       description: `Changed status of ${doc.name}: ${previous} → ${status}`,
       metadata: { from: previous, to: status },
       ...requestMeta,
+    });
+
+    // Version history: the snapshot records the new status; the previous
+    // version still holds the old one.
+    await recordProductVersion({
+      productId: id,
+      changeType: "status_changed",
+      changedFields: ["status"],
+      changedBy: actor.id,
+      snapshot: snapshotOfProduct(doc),
     });
   }
 
