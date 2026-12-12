@@ -196,6 +196,14 @@ async function OrderDetailSection({ params }: PageProps) {
                 <dt className="text-muted-foreground">Subtotal</dt>
                 <dd className="tabular-nums">{formatPrice(order.subtotal)}</dd>
               </div>
+              {order.discount > 0 ? (
+                <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                  <dt>
+                    Discount{order.coupon ? ` (${order.coupon.code})` : ""}
+                  </dt>
+                  <dd className="tabular-nums">−{formatPrice(order.discount)}</dd>
+                </div>
+              ) : null}
               <div className="flex justify-between">
                 <dt className="text-muted-foreground">Shipping</dt>
                 <dd className="tabular-nums">

@@ -38,6 +38,20 @@ export interface ShippingAddress {
   country: string;
 }
 
+/**
+ * Snapshot of the coupon redeemed on this order (Phase 11).
+ *
+ * Copied at placement so a later coupon edit or deletion never rewrites
+ * the bill — the order shows exactly what was honoured.
+ */
+export interface OrderCouponSnapshot {
+  code: string;
+  discountType: "fixed" | "percentage";
+  discountValue: number;
+  /** The amount actually taken off this order. */
+  discountAmount: number;
+}
+
 export interface OrderStatusEntry {
   _id: Types.ObjectId;
   status: string;
@@ -54,6 +68,9 @@ export interface OrderSchemaType {
   user: Types.ObjectId;
   items: OrderItemSnapshot[];
   subtotal: number;
+  /** Pre-computed coupon discount (0 when no coupon was redeemed). */
+  discount: number;
+  coupon?: OrderCouponSnapshot;
   shippingFee: number;
   total: number;
   paymentMethod: string;
@@ -104,6 +121,16 @@ const StatusEntrySchema = new Schema<OrderStatusEntry>(
   { _id: true },
 );
 
+const OrderCouponSchema = new Schema<OrderCouponSnapshot>(
+  {
+    code: { type: String, required: true, maxlength: 40, uppercase: true },
+    discountType: { type: String, required: true, enum: ["fixed", "percentage"] },
+    discountValue: { type: Number, required: true, min: 0.01 },
+    discountAmount: { type: Number, required: true, min: 0 },
+  },
+  { _id: false },
+);
+
 const OrderSchema = new Schema<OrderSchemaType>(
   {
     orderNumber: {
@@ -126,6 +153,8 @@ const OrderSchema = new Schema<OrderSchemaType>(
       },
     },
     subtotal: { type: Number, required: true, min: 0 },
+    discount: { type: Number, default: 0, min: 0 },
+    coupon: { type: OrderCouponSchema },
     shippingFee: { type: Number, required: true, min: 0 },
     total: { type: Number, required: true, min: 0 },
     paymentMethod: {

@@ -51,6 +51,21 @@ export const createOrderSchema = z.object({
   note: z.string().trim().max(500, "Note is too long").optional(),
   /** Declared intent only; the server verifies the method is supported. */
   paymentMethod: z.enum(PAYMENT_METHODS).default("cod"),
+  /**
+   * Optional coupon code (Phase 11) — the shape is checked here, every
+   * rule and the discount amount are recomputed server-side in
+   * `validateCouponForOrder()`.
+   */
+  couponCode: z
+    .string()
+    .trim()
+    .min(3, "Coupon code is too short")
+    .max(40, "Coupon code is too long")
+    .regex(
+      /^[A-Za-z0-9_-]+$/,
+      "Coupon code may contain letters, numbers, dashes and underscores",
+    )
+    .optional(),
 });
 
 export type CreateOrderInput = z.infer<typeof createOrderSchema>;

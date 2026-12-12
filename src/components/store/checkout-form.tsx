@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { CircleCheck, Loader2, ShieldCheck } from "lucide-react";
+import { CircleCheck, Loader2, ShieldCheck, Tag, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
@@ -25,6 +25,17 @@ import { shippingAddressSchema } from "@/lib/validations/order.schema";
 import type { CartView } from "@/services/cart.service";
 import type { OrderDetailView } from "@/services/orders.service";
 import type { ApiSuccessResponse } from "@/types/api";
+
+/** What `POST /api/coupons/validate` answers (Phase 11). */
+interface CouponPreview {
+  code: string;
+  discountType: "fixed" | "percentage";
+  discountValue: number;
+  discountAmount: number;
+  subtotal: number;
+  shippingFee: number;
+  total: number;
+}
 
 /**
  * Checkout form (cash on delivery only).
@@ -51,6 +62,36 @@ export function CheckoutForm({
 }) {
   const router = useRouter();
   const [formError, setFormError] = useState<string | null>(null);
+
+  /* --- coupon (Phase 11) ------------------------------------------- */
+  const [couponInput, setCouponInput] = useState("");
+  const [applied, setApplied] = useState<CouponPreview | null>(null);
+  const [couponError, setCouponError] = useState<string | null>(null);
+  const [checkingCoupon, setCheckingCoupon] = useState(false);
+
+  async function onApplyCoupon(event: React.FormEvent) {
+    event.preventDefault();
+    setCouponError(null);
+    setCheckingCoupon(true);
+    try {
+      const response = await api.post<ApiSuccessResponse<CouponPreview>>(
+        "/coupons/validate",
+        { code: couponInput.trim() },
+      );
+      setApplied(unwrap(response));
+    } catch (error) {
+      setApplied(null);
+      setCouponError(getApiErrorMessage(error));
+    } finally {
+      setCheckingCoupon(false);
+    }
+  }
+
+  function clearCoupon() {
+    setApplied(null);
+    setCouponInput("");
+    setCouponError(null);
+  }
 
   const {
     register,
@@ -84,6 +125,9 @@ export function CheckoutForm({
           shippingAddress: address,
           paymentMethod: "cod",
           ...(note ? { note } : {}),
+          // The server re-validates the code and recomputes the amount —
+          // this is a declared intent, not a number.
+          ...(applied ? { couponCode: applied.code } : {}),
         },
       );
       const order = unwrap(response);
@@ -268,11 +312,74 @@ export function CheckoutForm({
           </p>
         ) : null}
 
+        {/* --- coupon -------------------------------------------- */}
+        <div className="border-t pt-3">
+          {applied ? (
+            <div className="flex items-center justify-between gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-sm">
+              <span className="flex min-w-0 items-center gap-2">
+                <Tag
+                  className="size-4 shrink-0 text-emerald-700 dark:text-emerald-400"
+                  aria-hidden="true"
+                />
+                <span className="truncate font-medium tracking-wide">{applied.code}</span>
+                <span className="shrink-0 tabular-nums text-muted-foreground">
+                  −{formatPrice(applied.discountAmount)}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={clearCoupon}
+                aria-label="Remove coupon"
+                className="shrink-0 rounded p-1 text-muted-foreground hover:text-foreground"
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          ) : (
+            <form onSubmit={onApplyCoupon} className="flex gap-2">
+              <Input
+                value={couponInput}
+                onChange={(event) => {
+                  setCouponInput(event.target.value);
+                  setCouponError(null);
+                }}
+                placeholder="Coupon code"
+                aria-label="Coupon code"
+                autoCapitalize="characters"
+                spellCheck={false}
+                className="uppercase"
+              />
+              <Button
+                type="submit"
+                variant="secondary"
+                disabled={checkingCoupon || couponInput.trim().length < 3}
+              >
+                {checkingCoupon ? (
+                  <Loader2 className="size-4 animate-spin" data-slot="icon" />
+                ) : (
+                  "Apply"
+                )}
+              </Button>
+            </form>
+          )}
+          {couponError ? (
+            <p role="alert" className="mt-1.5 text-xs text-destructive">
+              {couponError}
+            </p>
+          ) : null}
+        </div>
+
         <dl className="space-y-2 border-t pt-3 text-sm">
           <div className="flex justify-between">
             <dt className="text-muted-foreground">Subtotal</dt>
             <dd className="tabular-nums">{formatPrice(cart.totals.subtotal)}</dd>
           </div>
+          {applied ? (
+            <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+              <dt>Discount ({applied.code})</dt>
+              <dd className="tabular-nums">−{formatPrice(applied.discountAmount)}</dd>
+            </div>
+          ) : null}
           <div className="flex justify-between">
             <dt className="text-muted-foreground">Shipping</dt>
             <dd className="tabular-nums">
@@ -285,7 +392,9 @@ export function CheckoutForm({
           </div>
           <div className="flex justify-between border-t pt-2 text-base font-semibold">
             <dt>Total</dt>
-            <dd className="tabular-nums">{formatPrice(cart.totals.total)}</dd>
+            <dd className="tabular-nums">
+              {formatPrice(applied ? applied.total : cart.totals.total)}
+            </dd>
           </div>
         </dl>
 

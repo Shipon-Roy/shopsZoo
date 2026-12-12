@@ -4,12 +4,17 @@ import { type OrderStatus } from "@/config/constants";
 import type { AuthContext } from "@/lib/auth/guards";
 import { connectDB } from "@/lib/db";
 import { BadRequestError, ConflictError, NotFoundError } from "@/lib/errors/api-error";
-import { computeTotals } from "@/lib/orders/pricing";
+import { applyCoupon, computeTotals } from "@/lib/orders/pricing";
 import { isCustomerCancellable } from "@/lib/orders/status";
 import { buildPaginationMeta } from "@/lib/utils/pagination";
 import { Cart } from "@/models/Cart";
 import { Counter } from "@/models/Counter";
-import { Order, type OrderItemSnapshot, type ShippingAddress } from "@/models/Order";
+import {
+  Order,
+  type OrderCouponSnapshot,
+  type OrderItemSnapshot,
+  type ShippingAddress,
+} from "@/models/Order";
 import { Product } from "@/models/Product";
 import { ProductImage } from "@/models/ProductImage";
 import type { PaginationMeta } from "@/types/api";
@@ -19,6 +24,12 @@ import type {
 } from "@/lib/validations/order.schema";
 
 import { recordActivity } from "./activity-log.service";
+import {
+  releaseCoupon,
+  reserveCoupon,
+  validateCouponForOrder,
+  type CouponApplication,
+} from "./coupons.service";
 import { notifyStaff } from "./notifications.service";
 import { toImageDTO, type ProductImageDTO } from "./products.service";
 import { getShipmentByOrder, type ShipmentView } from "./shipments.service";
@@ -76,6 +87,10 @@ export interface OrderSummaryView {
 
 export interface OrderDetailView extends OrderSummaryView {
   subtotal: number;
+  /** Coupon discount taken off the subtotal (0 without a coupon). */
+  discount: number;
+  /** Redeemed coupon snapshot — survives coupon edits/deletion. */
+  coupon?: OrderCouponSnapshot;
   shippingFee: number;
   items: OrderItemView[];
   shippingAddress: ShippingAddress;
@@ -150,6 +165,9 @@ export async function toDetail(
     status: string;
     paymentMethod: string;
     subtotal: number;
+    /** Older documents predate coupons and may not carry the field. */
+    discount?: number;
+    coupon?: OrderCouponSnapshot;
     shippingFee: number;
     total: number;
     items: OrderItemSnapshot[];
@@ -164,6 +182,8 @@ export async function toDetail(
   return {
     ...toSummary(doc),
     subtotal: doc.subtotal,
+    discount: doc.discount ?? 0,
+    coupon: doc.coupon ?? undefined,
     shippingFee: doc.shippingFee,
     items: await hydrateItems(doc.items),
     shippingAddress: doc.shippingAddress,
@@ -268,6 +288,22 @@ export async function placeOrder(
     lines.map(({ item, product }) => ({ price: product.price, qty: item.qty })),
   );
 
+  /* --- coupon: every rule against the live document ---------------- */
+  // Validated before any mutation (a bad code must not touch stock);
+  // the slot itself is claimed atomically inside the compensation
+  // window below, so a failed placement gives it back.
+  let application: CouponApplication | null = null;
+  if (input.couponCode) {
+    application = await validateCouponForOrder(
+      input.couponCode,
+      actor.id,
+      totals.subtotal,
+    );
+  }
+  const billed = application
+    ? applyCoupon(totals, application.discountAmount)
+    : { discount: 0, total: totals.total };
+
   const orderNumber = await nextOrderNumber();
 
   // First gallery image per product, snapshotted onto the line.
@@ -298,6 +334,7 @@ export async function placeOrder(
   /* --- stock: atomic decrement per line, with rollback -------------- */
   const reservations: StockReservation[] = [];
   let cartCleared = false;
+  let couponReserved = false;
   let order;
   try {
     for (const { item, product } of lines) {
@@ -323,14 +360,31 @@ export async function placeOrder(
     }
     cartCleared = true;
 
+    /* --- coupon slot claimed atomically (race-safe last redemption) - */
+    if (application) {
+      await reserveCoupon(application.coupon.id);
+      couponReserved = true;
+    }
+
     /* --- order document --------------------------------------------- */
     order = await Order.create({
       orderNumber,
       user: new Types.ObjectId(actor.id),
       items,
       subtotal: totals.subtotal,
+      discount: billed.discount,
+      ...(application
+        ? {
+            coupon: {
+              code: application.coupon.code,
+              discountType: application.coupon.discountType,
+              discountValue: application.coupon.discountValue,
+              discountAmount: billed.discount,
+            },
+          }
+        : {}),
       shippingFee: totals.shippingFee,
-      total: totals.total,
+      total: billed.total,
       paymentMethod: input.paymentMethod,
       status: "pending",
       shippingAddress: input.shippingAddress,
@@ -352,18 +406,29 @@ export async function placeOrder(
       module: "orders",
       targetId: order._id.toString(),
       targetModel: "Order",
-      description: `Placed order ${order.orderNumber} (COD, ৳${totals.total})`,
+      description: `Placed order ${order.orderNumber} (COD, ৳${billed.total}${
+        application
+          ? `, coupon ${application.coupon.code} −৳${billed.discount}`
+          : ""
+      })`,
       metadata: {
         orderNumber: order.orderNumber,
-        total: totals.total,
+        total: billed.total,
         itemCount: items.length,
+        ...(application
+          ? { couponCode: application.coupon.code, discount: billed.discount }
+          : {}),
       },
       ...meta,
     });
   } catch (error) {
-    // Compensation: put back every line already decremented, and restore
-    // the cart if it had been emptied — a failed placement leaves no trace.
+    // Compensation: put back every line already decremented, restore
+    // the cart if it had been emptied and release the coupon slot —
+    // a failed placement leaves no trace.
     await releaseStock(reservations);
+    if (couponReserved && application) {
+      await releaseCoupon(application.coupon.id);
+    }
     if (cartCleared) {
       await Cart.updateOne({ _id: cart._id }, { $set: { items: cart.items } });
     }
@@ -379,12 +444,12 @@ export async function placeOrder(
   await notifyStaff({
     type: "order_placed",
     title: `New order ${order.orderNumber}`,
-    body: `${items.length} item${items.length === 1 ? "" : "s"} · ৳${totals.total} · cash on delivery`,
+    body: `${items.length} item${items.length === 1 ? "" : "s"} · ৳${billed.total} · cash on delivery${billed.discount > 0 ? ` (−৳${billed.discount} coupon)` : ""}`,
     link: `/dashboard/orders/${order._id}`,
     metadata: {
       orderId: order._id.toString(),
       orderNumber: order.orderNumber,
-      total: totals.total,
+      total: billed.total,
     },
   });
 
