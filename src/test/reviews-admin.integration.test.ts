@@ -157,6 +157,7 @@ async function makeOrder(
       phone: "01712-345678",
       addressLine1: "12 Green Road",
       city: "Dhaka",
+      district: "Dhaka",
       country: "Bangladesh",
     },
     statusHistory: [{ status, at: new Date(), byName: "Review Buyer" }],

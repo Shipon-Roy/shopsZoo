@@ -35,6 +35,17 @@ export const shippingAddressSchema = z.object({
     .max(200, "Address is too long"),
   addressLine2: z.string().trim().max(200, "Address is too long").optional(),
   city: z.string().trim().min(1, "City is required").max(80, "City is too long"),
+  /**
+   * District — required because every courier provider (Phase 16) routes
+   * by district; stored on the order so a booking can be made later.
+   */
+  district: z
+    .string()
+    .trim()
+    .min(1, "District is required")
+    .max(80, "District is too long"),
+  /** Thana / area within the district, when the customer knows it. */
+  area: z.string().trim().max(80, "Area is too long").optional(),
   postalCode: z.string().trim().max(12, "Postal code is too long").optional(),
   country: z
     .string()

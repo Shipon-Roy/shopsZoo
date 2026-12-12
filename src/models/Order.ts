@@ -34,6 +34,10 @@ export interface ShippingAddress {
   addressLine1: string;
   addressLine2?: string;
   city: string;
+  /** Present on every order placed since Phase 12; optional for legacy docs. */
+  district?: string;
+  /** Thana / area within the district, when the customer knew it. */
+  area?: string;
   postalCode?: string;
   country: string;
 }
@@ -104,6 +108,11 @@ const ShippingAddressSchema = new Schema<ShippingAddress>(
     addressLine1: { type: String, required: true, trim: true, maxlength: 200 },
     addressLine2: { type: String, trim: true, maxlength: 200 },
     city: { type: String, required: true, trim: true, maxlength: 80 },
+    // Optional *in the document* (orders placed before Phase 12 have no
+    // district) but required by `shippingAddressSchema` on every new
+    // placement — the Zod layer is the enforcement point.
+    district: { type: String, trim: true, maxlength: 80 },
+    area: { type: String, trim: true, maxlength: 80 },
     postalCode: { type: String, trim: true, maxlength: 12 },
     country: { type: String, required: true, trim: true, maxlength: 60 },
   },

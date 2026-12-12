@@ -19,6 +19,7 @@ const address = {
   phone: "01712-345678",
   addressLine1: "12 Green Road",
   city: "Dhaka",
+  district: "Dhaka",
 };
 
 function messages(result: ReturnType<typeof shippingAddressSchema.safeParse>): string[] {
@@ -43,9 +44,9 @@ describe("shippingAddressSchema", () => {
     expect(parsed.city).toBe("Dhaka");
   });
 
-  it("requires name, phone, street and city", () => {
+  it("requires name, phone, street, city and district", () => {
     expect(shippingAddressSchema.safeParse({}).success).toBe(false);
-    for (const field of ["fullName", "phone", "addressLine1", "city"] as const) {
+    for (const field of ["fullName", "phone", "addressLine1", "city", "district"] as const) {
       const result = shippingAddressSchema.safeParse({ ...address, [field]: "" });
       expect(result.success).toBe(false);
     }
@@ -57,14 +58,16 @@ describe("shippingAddressSchema", () => {
     expect(messages(result)).toContain("Phone number may contain digits, spaces and dashes");
   });
 
-  it("accepts optional line 2, postal code and country when provided", () => {
+  it("accepts optional line 2, area, postal code and country when provided", () => {
     const parsed = shippingAddressSchema.parse({
       ...address,
       addressLine2: "Flat 4B",
+      area: "Dhanmondi",
       postalCode: "1207",
       country: "Bangladesh",
     });
     expect(parsed.addressLine2).toBe("Flat 4B");
+    expect(parsed.area).toBe("Dhanmondi");
     expect(parsed.postalCode).toBe("1207");
   });
 });

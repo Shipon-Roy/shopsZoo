@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Heart, LayoutDashboard, Package } from "lucide-react";
+import { Heart, LayoutDashboard, Package, User } from "lucide-react";
 import { connection } from "next/server";
 
 import { SignOutButton } from "@/components/dashboard/sign-out-button";
@@ -50,6 +50,12 @@ export async function AccountArea() {
         </Button>
       ) : (
         <>
+          <Button asChild variant="ghost" size="sm">
+            <Link href="/account">
+              <User className="size-4" data-slot="icon" />
+              <span className="hidden sm:inline">Account</span>
+            </Link>
+          </Button>
           <Button asChild variant="ghost" size="sm">
             <Link href="/wishlist">
               <Heart className="size-4" data-slot="icon" />

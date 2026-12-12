@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { CircleCheck, Loader2, ShieldCheck, Tag, X } from "lucide-react";
+import { CircleCheck, Loader2, MapPin, ShieldCheck, Tag, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
@@ -22,6 +22,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { api, getApiErrorMessage, unwrap } from "@/lib/utils/api-client";
 import { formatPrice } from "@/lib/utils/format";
 import { shippingAddressSchema } from "@/lib/validations/order.schema";
+import type { AddressDTO } from "@/services/account.service";
 import type { CartView } from "@/services/cart.service";
 import type { OrderDetailView } from "@/services/orders.service";
 import type { ApiSuccessResponse } from "@/types/api";
@@ -93,9 +94,29 @@ export function CheckoutForm({
     setCouponError(null);
   }
 
+  /* --- saved addresses (Phase 12) ---------------------------------- */
+  const [savedAddresses, setSavedAddresses] = useState<AddressDTO[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .get<ApiSuccessResponse<AddressDTO[]>>("/account/addresses")
+      .then((response) => {
+        if (alive) setSavedAddresses(unwrap(response));
+      })
+      // No book (or a transient failure) simply means no chips — the
+      // manual form below always works.
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   const {
     register,
     handleSubmit,
+    setValue,
+    clearErrors,
     formState: { errors, isSubmitting },
   } = useForm<CheckoutFormValues, unknown, CheckoutFormOutput>({
     resolver: zodResolver(checkoutFormSchema),
@@ -105,11 +126,29 @@ export function CheckoutForm({
       addressLine1: "",
       addressLine2: "",
       city: "",
+      district: "",
+      area: "",
       postalCode: "",
       country: "Bangladesh",
       note: "",
     },
   });
+
+  /** Fills the form from a saved address (the server re-validates). */
+  function fillAddress(address: AddressDTO) {
+    setValue("fullName", address.fullName);
+    setValue("phone", address.phone);
+    setValue("addressLine1", address.addressLine1);
+    setValue("addressLine2", address.addressLine2 ?? "");
+    setValue("city", address.city);
+    setValue("district", address.district);
+    setValue("area", address.area ?? "");
+    setValue("postalCode", address.postalCode ?? "");
+    setValue("country", address.country);
+    // A chip click is an explicit answer — stale errors from a previous
+    // submit no longer apply.
+    clearErrors();
+  }
 
   const billable = cart.items.filter((item) => item.available);
   const canOrder = billable.length > 0;
@@ -157,6 +196,37 @@ export function CheckoutForm({
             <CardDescription>Where should we deliver this order?</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
+            {savedAddresses.length > 0 ? (
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label>Saved addresses</Label>
+                <div className="flex flex-wrap gap-2">
+                  {savedAddresses.map((address) => (
+                    <button
+                      key={address.id}
+                      type="button"
+                      onClick={() => fillAddress(address)}
+                      className="rounded-md border px-2.5 py-1.5 text-left text-xs hover:bg-muted/60"
+                      title={`Use ${address.addressLine1}, ${address.city}`}
+                    >
+                      <span className="flex items-center gap-1.5 font-medium">
+                        <MapPin className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        {address.city} · {address.district}
+                        {address.isDefault ? (
+                          <span className="text-muted-foreground">(default)</span>
+                        ) : null}
+                      </span>
+                      <span className="mt-0.5 block max-w-56 truncate text-muted-foreground">
+                        {address.addressLine1}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Tap one to fill the form, then adjust anything that differs.
+                </p>
+              </div>
+            ) : null}
+
             <div className="space-y-1.5 sm:col-span-2">
               <Label htmlFor="fullName">Full name</Label>
               <Input
@@ -197,6 +267,33 @@ export function CheckoutForm({
               />
               {errors.city ? (
                 <p className="text-xs text-destructive">{errors.city.message}</p>
+              ) : null}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="district">District</Label>
+              <Input
+                id="district"
+                autoComplete="address-level1"
+                placeholder="Dhaka"
+                aria-invalid={!!errors.district}
+                {...register("district")}
+              />
+              {errors.district ? (
+                <p className="text-xs text-destructive">{errors.district.message}</p>
+              ) : null}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="area">Thana / area (optional)</Label>
+              <Input
+                id="area"
+                placeholder="Dhanmondi"
+                aria-invalid={!!errors.area}
+                {...register("area")}
+              />
+              {errors.area ? (
+                <p className="text-xs text-destructive">{errors.area.message}</p>
               ) : null}
             </div>
 
