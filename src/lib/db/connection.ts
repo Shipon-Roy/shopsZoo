@@ -1,3 +1,4 @@
+import { connection } from "next/server";
 import mongoose, { type Mongoose } from "mongoose";
 
 import { tryGetEnv } from "@/config/env";
@@ -40,8 +41,21 @@ export class DatabaseUnavailableError extends Error {
 /**
  * Connects to MongoDB and caches the connection across module reloads.
  * Safe to call on every request — subsequent calls await the same promise.
+ *
+ * The `connection()` guard makes this a *request-time* operation: during a
+ * Cache Components prerender it returns a promise that never resolves, so
+ * the render stalls here and becomes a dynamic hole instead of running the
+ * MongoDB driver inside a prerender (its pool monitoring reads `new Date()`,
+ * which must be deterministic while prerendering). Outside a Next.js render
+ * — vitest, seed scripts — it throws and we simply proceed.
  */
 export async function connectDB(): Promise<Mongoose> {
+  try {
+    await connection();
+  } catch {
+    // Not inside a Next.js render — nothing to defer to.
+  }
+
   const { env, error } = tryGetEnv();
 
   if (!env) {

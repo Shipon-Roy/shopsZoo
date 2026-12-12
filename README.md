@@ -1,5 +1,7 @@
 # ShopsZoo
 
+[![CI](https://github.com/Shipon-Roy/shopsZoo/actions/workflows/ci.yml/badge.svg)](https://github.com/Shipon-Roy/shopsZoo/actions/workflows/ci.yml)
+
 Production-ready, scalable full-stack e-commerce platform built with Next.js (App Router), TypeScript, MongoDB and Auth.js.
 
 One integrated application: customer storefront + admin dashboard (Super Admin / Moderator RBAC) in a single repository.
@@ -319,6 +321,32 @@ MongoDB for integration tests, in order of preference:
 2. **mongodb-memory-server** — used when `TEST_MONGODB_URI` is unset. On Windows it needs the VC++ 2015–2022 Redistributable (`vcruntime140.dll` / `msvcp140.dll`); without it the suite reports those tests as skipped.
 
 
+## Deployment (Vercel)
+
+1. **Import the repo** — push to GitHub, then import `Shipon-Roy/shopsZoo` in Vercel. The framework is auto-detected; `vercel.json` pins `npm ci` + `npm run build`.
+2. **Set environment variables** (Project → Settings → Environment Variables, for Production *and* Preview):
+
+   | Key | Value |
+   |---|---|
+   | `MONGODB_URI` | MongoDB Atlas connection string (pick an Atlas region near the deployment) |
+   | `NEXTAUTH_SECRET` | `npx auth secret` — production validation requires ≥ 32 characters |
+   | `NEXTAUTH_URL` | `https://<project>.vercel.app` — Auth.js v4 needs the exact production origin |
+   | `COURIER_*` | Optional (Phase 7 adapter credentials) |
+
+   `SUPER_ADMIN_*` keys are **not** set on Vercel — seeding runs from your machine, not from the deployment.
+3. **Seed once against Atlas, from your machine**: `npm run seed:admin` (roles, 43 permissions, Super Admin) and `npm run seed:catalog` (demo catalogue).
+4. **Deploy** — every push to `main` runs `.github/workflows/ci.yml` (lint → typecheck → tests → build) first; Vercel then builds the same `npm run build`.
+
+**What runs where:** everything is a serverless function. There is deliberately no cron, queue or WebSocket: scheduled publishing flips on the next storefront read (see Phase 9), notifications are in-app only, and analytics are computed live per request.
+
+**Serverless caveats (honest):**
+
+- The in-memory rate limiter counts **per instance** — under serverless concurrency it is weaker than a single long-running process (documented in `src/lib/utils/rate-limit.ts`; Redis is excluded by design).
+- Mongoose connections are cached per warm instance (global-symbol pattern); a cold start pays one connection.
+- Image uploads are capped at 2 MB per image (`IMAGE_UPLOAD.MAX_SIZE_BYTES`), comfortably under Vercel's request-body limit.
+- Preview deployments share one `NEXTAUTH_URL`: sign-in works on the production domain; for auth on preview URLs set a per-environment `NEXTAUTH_URL` (and matching cookie settings).
+- Local production parity: `npm run build && npm run start`.
+
 ## Development Phases
 
 | Phase | Scope | Status |
@@ -332,7 +360,7 @@ MongoDB for integration tests, in order of preference:
 | 7 | Courier integration (adapter pattern) | ✅ |
 | 8 | Customers, notifications, analytics, activity logs | ✅ |
 | 9 | Version history, approval workflow, scheduled publishing | ✅ |
-| 10 | Testing & deployment | ⬜ |
+| 10 | Testing & deployment | ✅ |
 
 ## License
 

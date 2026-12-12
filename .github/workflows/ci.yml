@@ -1,0 +1,81 @@
+name: CI
+
+# Every push to main and every pull request must pass lint, types, the
+# full test suite and a production build before it can be merged. The
+# integration suites need a real MongoDB: they run against a `mongo`
+# service container (database name contains "test" — the suites refuse
+# anything else), which is the same code path as Atlas, unlike
+# mongodb-memory-server's bundled binary.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  quality:
+    name: Lint, types & build
+    runs-on: ubuntu-latest
+    env:
+      # Build-time stand-ins only — never secrets. `next build` prerenders
+      # pages that read the validated env, so the keys must exist; the
+      # production branch of the validation also demands a 32+ char
+      # NEXTAUTH_SECRET, hence the length below.
+      MONGODB_URI: mongodb://127.0.0.1:27017/shopszoo_build
+      NEXTAUTH_SECRET: ci-build-placeholder-secret-0123456789abcdef
+      NEXTAUTH_URL: http://localhost:3000
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Production build
+        run: npm run build
+
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 })'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      # Pointed at the service container; the name must contain "test"
+      # (the suites' guard) and the suites wipe only their own collections.
+      TEST_MONGODB_URI: mongodb://127.0.0.1:27017/shopszoo_test?directConnection=true
+      # Not used while TEST_MONGODB_URI is set, but keeps the validated
+      # env happy for anything that reads it during the run.
+      MONGODB_URI: mongodb://127.0.0.1:27017/shopszoo_test?directConnection=true
+      NEXTAUTH_SECRET: ci-test-placeholder-secret-0123456789abcdef
+      NEXTAUTH_URL: http://localhost:3000
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run test suite
+        run: npm test
