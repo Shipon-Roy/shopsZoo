@@ -26,6 +26,13 @@ export interface OrderItemSnapshot {
   qty: number;
   /** First gallery image at placement — powers `/api/images/...`. */
   imageId?: Types.ObjectId;
+  /**
+   * Variant chosen at placement (Phase 13): the id so a support agent
+   * can find the option, the label so a human never has to. Both absent
+   * on plain (single-SKU) lines and on orders placed before Phase 13.
+   */
+  variantId?: Types.ObjectId;
+  variantLabel?: string;
 }
 
 export interface ShippingAddress {
@@ -97,6 +104,8 @@ const OrderItemSchema = new Schema<OrderItemSnapshot>(
     compareAtPrice: { type: Number, min: 0 },
     qty: { type: Number, required: true, min: 1 },
     imageId: { type: Schema.Types.ObjectId },
+    variantId: { type: Schema.Types.ObjectId },
+    variantLabel: { type: String, maxlength: 120 },
   },
   { _id: false },
 );

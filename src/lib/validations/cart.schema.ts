@@ -13,6 +13,13 @@ import { objectIdSchema } from "./common";
 
 export const addToCartSchema = z.object({
   product: objectIdSchema,
+  /**
+   * Variant sub-document id (Phase 13). Absent = the plain product line,
+   * which is what every single-SKU product uses. The server resolves it
+   * against the product's own `variants` — a foreign or inactive id is
+   * rejected, never trusted.
+   */
+  variant: objectIdSchema.optional(),
   qty: z.coerce
     .number()
     .int("Quantity must be a whole number")

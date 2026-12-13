@@ -1,4 +1,5 @@
 import { ArrowRight } from "lucide-react";
+import Image from "next/image";
 import Link from "next/link";
 import { Suspense } from "react";
 import { connection } from "next/server";
@@ -10,6 +11,7 @@ import {
 } from "@/components/store/skeletons";
 import { APP_NAME } from "@/config/constants";
 import {
+  getBestSellers,
   getFeaturedProducts,
   getNewArrivals,
 } from "@/services/products.service";
@@ -35,6 +37,19 @@ export default function HomePage() {
         />
         <Suspense fallback={<RailSkeleton count={4} />}>
           <FeaturedRail />
+        </Suspense>
+      </section>
+
+      {/* Phase 13: ranked by `soldCount` — products nobody has bought
+          are excluded, so this rail never duplicates "New arrivals". */}
+      <section className="space-y-4" aria-labelledby="bestsellers-heading">
+        <SectionHeading
+          id="bestsellers-heading"
+          title="Best sellers"
+          href="/products?sort=popular"
+        />
+        <Suspense fallback={<RailSkeleton count={4} />}>
+          <BestSellersRail />
         </Suspense>
       </section>
 
@@ -136,9 +151,25 @@ async function NewArrivalsRail() {
   return <ProductGrid products={products} />;
 }
 
+async function BestSellersRail() {
+  await connection();
+  const products = await getBestSellers(8);
+
+  if (products.length === 0) {
+    return <EmptyRail label="No sales yet — be the first to order" />;
+  }
+
+  return <ProductGrid products={products} />;
+}
+
 async function CategoryTiles() {
   await connection();
-  const categories = await listCategories({ withCounts: true });
+  // Top-level categories only (the nav's scope), with cover images.
+  const categories = await listCategories({
+    withCounts: true,
+    rootOnly: true,
+    withImage: true,
+  });
 
   if (categories.length === 0) return <EmptyRail label="No categories yet" />;
 
@@ -148,8 +179,19 @@ async function CategoryTiles() {
         <li key={category.id}>
           <Link
             href={`/categories/${category.slug}`}
-            className="flex h-full flex-col justify-between gap-1 rounded-lg border p-4 transition-colors hover:bg-muted"
+            className="group flex h-full flex-col gap-2 rounded-lg border p-4 transition-colors hover:bg-muted"
           >
+            {category.imageUrl ? (
+              <span className="relative block aspect-[4/3] overflow-hidden rounded-md bg-muted">
+                <Image
+                  src={category.imageUrl}
+                  alt=""
+                  fill
+                  sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 25vw"
+                  className="object-cover transition-transform duration-300 group-hover:scale-105"
+                />
+              </span>
+            ) : null}
             <span className="font-medium">{category.name}</span>
             <span className="text-xs text-muted-foreground">
               {category.productCount ?? 0} product

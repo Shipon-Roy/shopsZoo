@@ -14,6 +14,12 @@ import { CART_LIMITS } from "@/config/constants";
 export interface CartItemLine {
   _id: Types.ObjectId;
   product: Types.ObjectId;
+  /**
+   * Chosen variant (Phase 13), or `null`/absent for a plain line. Line
+   * identity is `(product, variant)`: the same product in two variants
+   * is two lines, because they have different prices and stock pools.
+   */
+  variant?: Types.ObjectId | null;
   qty: number;
   addedAt: Date;
 }
@@ -34,6 +40,13 @@ const CartItemSchema = new Schema<CartItemLine>(
       type: Schema.Types.ObjectId,
       ref: "Product",
       required: true,
+    },
+    // `null` (not "missing") so line identity is comparable in queries;
+    // pre-Phase-13 lines read as null too, because `{variant: null}`
+    // matches both an absent and a null field.
+    variant: {
+      type: Schema.Types.ObjectId,
+      default: null,
     },
     qty: {
       type: Number,

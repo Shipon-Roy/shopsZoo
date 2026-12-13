@@ -85,7 +85,21 @@ export default async function BrandPage({ params, searchParams }: PageProps) {
                 </li>
               </ol>
             </nav>
-            <h1 className="text-2xl font-bold tracking-tight">{brand.name}</h1>
+            <div className="flex items-center gap-3">
+              {brand.imageUrl ? (
+                // Logo comes from a dynamic MongoDB-backed API path;
+                // next/image would need a remote pattern we do not have.
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={brand.imageUrl}
+                  alt={`${brand.name} logo`}
+                  width={40}
+                  height={40}
+                  className="size-10 rounded-md border bg-muted object-contain"
+                />
+              ) : null}
+              <h1 className="text-2xl font-bold tracking-tight">{brand.name}</h1>
+            </div>
             <p className="text-sm text-muted-foreground">
               Every {brand.name} product in the catalogue.
             </p>

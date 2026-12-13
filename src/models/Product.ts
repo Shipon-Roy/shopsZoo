@@ -21,6 +21,38 @@ export interface ProductApproval {
 }
 
 /**
+ * One sellable option of a product (Phase 13) — "Large / Red", "250g".
+ *
+ * Labels are free text instead of a rigid option/value matrix: the store
+ * sells everything from garments to groceries, and a label is what a
+ * customer actually reads on the chip, the cart line and the invoice.
+ *
+ * Variants are *label-based and denormalised*: the product keeps a
+ * derived `price` / `stock` / `compareAtPrice` that mirror the active
+ * variants (see `deriveFromVariants()` in `product-admin.service.ts`), so
+ * every listing query, price filter and stock badge keeps working without
+ * an aggregation.
+ */
+export interface ProductVariant {
+  _id: Types.ObjectId;
+  /** Customer-facing option text, unique within the product. */
+  label: string;
+  /** Optional per-variant SKU; sparse-unique across the catalogue. */
+  sku?: string;
+  price: number;
+  compareAtPrice?: number;
+  stock: number;
+  /** Inactive variants are hidden everywhere and never sellable. */
+  isActive: boolean;
+}
+
+/** Per-product SEO overrides for `generateMetadata()` (Phase 13). */
+export interface ProductSeo {
+  title?: string;
+  description?: string;
+}
+
+/**
  * A sellable product.
  *
  * Storefront rules enforced by this schema + the services:
@@ -60,9 +92,48 @@ export interface ProductSchemaType {
   isFeatured: boolean;
   rating: { average: number; count: number };
   soldCount: number;
+  /**
+   * Sellable options (Phase 13). Empty = the classic single-SKU product,
+   * which is what every pre-Phase-13 row looks like.
+   */
+  variants: ProductVariant[];
+  /** SEO overrides; absent = fall back to `name` / `description`. */
+  seo?: ProductSeo;
+  /**
+   * Per-product "only N left" trigger (Phase 13). The dashboard's
+   * low-stock inbox uses `$expr` against this instead of one global
+   * constant, so a slow-moving artisan good can alert at 2 while a
+   * commodity alerts at 20.
+   */
+  lowStockThreshold: number;
   createdAt: Date;
   updatedAt: Date;
 }
+
+/**
+ * Embedded variant row. `_id: true` (the default) gives every option a
+ * stable id the cart line and the order snapshot can point at, so
+ * renaming a label never orphans a line already in a customer's bag.
+ */
+const ProductVariantSchema = new Schema<ProductVariant>(
+  {
+    label: { type: String, required: true, trim: true, maxlength: 120 },
+    sku: { type: String, trim: true, uppercase: true, maxlength: 64 },
+    price: { type: Number, required: true, min: 0 },
+    compareAtPrice: { type: Number, min: 0 },
+    stock: { type: Number, required: true, default: 0, min: 0 },
+    isActive: { type: Boolean, required: true, default: true },
+  },
+  { versionKey: false },
+);
+
+const ProductSeoSchema = new Schema<ProductSeo>(
+  {
+    title: { type: String, trim: true, maxlength: 70 },
+    description: { type: String, trim: true, maxlength: 160 },
+  },
+  { _id: false, versionKey: false },
+);
 
 const ProductSchema = new Schema<ProductSchemaType>(
   {
@@ -181,6 +252,20 @@ const ProductSchema = new Schema<ProductSchemaType>(
       type: Number,
       default: 0,
       min: 0,
+    },
+    variants: {
+      type: [ProductVariantSchema],
+      default: [],
+    },
+    seo: {
+      type: ProductSeoSchema,
+      default: undefined,
+    },
+    lowStockThreshold: {
+      type: Number,
+      default: 5,
+      min: 0,
+      max: 1000,
     },
   },
   {

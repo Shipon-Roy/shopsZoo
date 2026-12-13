@@ -38,11 +38,20 @@ export interface StockState {
   label: string;
 }
 
-/** Derives the customer-facing stock label from the raw stock count. */
-export function getStockState(stock: number): StockState {
+/**
+ * Derives the customer-facing stock label from the raw stock count.
+ *
+ * `threshold` is the product's own `lowStockThreshold` (Phase 13); the
+ * default of 5 keeps every pre-Phase-13 call site — and every product
+ * that never sets one — behaving exactly as before.
+ */
+export function getStockState(stock: number, threshold = 5): StockState {
   const safe = Number.isFinite(stock) ? Math.max(0, Math.floor(stock)) : 0;
+  const limit = Number.isFinite(threshold) ? Math.max(0, Math.floor(threshold)) : 5;
 
   if (safe === 0) return { inStock: false, lowStock: false, label: "Out of stock" };
-  if (safe <= 5) return { inStock: true, lowStock: true, label: `Only ${safe} left` };
+  if (limit > 0 && safe <= limit) {
+    return { inStock: true, lowStock: true, label: `Only ${safe} left` };
+  }
   return { inStock: true, lowStock: false, label: "In stock" };
 }

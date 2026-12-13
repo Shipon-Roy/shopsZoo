@@ -43,6 +43,10 @@ export interface CartLineView {
   /** Cart line id (not the product id) — used by PATCH/DELETE. */
   id: string;
   product: string;
+  /** Chosen variant id, or absent for a plain (single-SKU) line. */
+  variantId?: string;
+  /** Human-readable option label ("Large / Red") for the line row. */
+  variantLabel?: string;
   name: string;
   slug: string;
   price: number;
@@ -189,7 +193,16 @@ async function mergeGuestCart(guestKey: string, userKey: string): Promise<boolea
 function mergeLines(userCart: CartSchemaType, guestItems: CartItemLine[]): void {
   for (const guestItem of guestItems) {
     const productId = guestItem.product.toString();
-    const existing = userCart.items.find((line) => line.product.toString() === productId);
+    // Line identity is (product, variant): the same product in two
+    // options is two lines, because each has its own price and stock
+    // pool. The `?? null` fold treats legacy lines (no `variant` field)
+    // and explicit `null` as the same plain line.
+    const guestVariant = guestItem.variant ?? null;
+    const guestVariantKey = guestVariant ? guestVariant.toString() : null;
+    const existing = userCart.items.find((line) => {
+      const lineVariant = line.variant ? line.variant.toString() : null;
+      return line.product.toString() === productId && lineVariant === guestVariantKey;
+    });
 
     if (existing) {
       existing.qty = Math.min(existing.qty + guestItem.qty, CART_LIMITS.MAX_QTY);
@@ -197,6 +210,7 @@ function mergeLines(userCart: CartSchemaType, guestItems: CartItemLine[]): void 
       userCart.items.push({
         _id: guestItem._id,
         product: guestItem.product,
+        variant: guestVariant,
         qty: Math.min(guestItem.qty, CART_LIMITS.MAX_QTY),
         addedAt: guestItem.addedAt ?? new Date(),
       });
@@ -234,13 +248,18 @@ export async function getCart(context: CartContext): Promise<CartView> {
 }
 
 async function hydrateCart(cart: {
-  items: { _id: { toString(): string }; product: { toString(): string }; qty: number }[];
+  items: {
+    _id: { toString(): string };
+    product: { toString(): string };
+    variant?: { toString(): string } | null;
+    qty: number;
+  }[];
 }): Promise<CartView> {
   const productIds = cart.items.map((item) => item.product.toString());
 
   const [products, images] = await Promise.all([
     Product.find({ _id: { $in: productIds } })
-      .select("name slug price compareAtPrice stock status")
+      .select("name slug price compareAtPrice stock status variants")
       .lean(),
     ProductImage.find({ product: { $in: productIds } })
       .select("product alt width height")
@@ -262,23 +281,39 @@ async function hydrateCart(cart: {
   for (const line of cart.items) {
     const productId = line.product.toString();
     const product = byId.get(productId);
-    const available = Boolean(product && product.status === "published");
+    const variantId = line.variant ? line.variant.toString() : undefined;
+    const variant = variantId
+      ? product?.variants?.find((candidate) => candidate._id.toString() === variantId)
+      : undefined;
+
+    // A line is billable only when the product is live *and* the option
+    // it points at still exists and is active — a variant the dashboard
+    // removed or paused must not sell from a stale cart.
+    const available = Boolean(
+      product &&
+        product.status === "published" &&
+        (variantId === undefined || (variant !== undefined && variant.isActive)),
+    );
 
     if (!available) hasUnavailable = true;
 
-    const stock = product?.stock ?? 0;
+    const stock = variant ? variant.stock : (product?.stock ?? 0);
     const stockLimited = available && stock < line.qty;
-    const price = product?.price ?? 0;
+    const price = variant ? variant.price : (product?.price ?? 0);
+    const compareAtPrice = variant
+      ? variant.compareAtPrice ?? undefined
+      : product?.compareAtPrice ?? undefined;
 
     if (available) totalQty += line.qty;
 
     items.push({
       id: line._id.toString(),
       product: productId,
+      ...(variantId && variant ? { variantId, variantLabel: variant.label } : {}),
       name: product?.name ?? "Product no longer available",
       slug: product?.slug ?? "",
       price,
-      compareAtPrice: product?.compareAtPrice ?? undefined,
+      compareAtPrice,
       qty: line.qty,
       stock,
       status: product?.status ?? "deleted",
@@ -304,26 +339,50 @@ async function hydrateCart(cart: {
 /**
  * Adds `qty` of a product (creating the cart if needed). An existing
  * line is incremented atomically and clamped to `MAX_QTY`.
+ *
+ * `variantId` selects one of the product's options (Phase 13); line
+ * identity is `(product, variant)`, so adding the same product in a
+ * second option starts a second line instead of inflating the first.
  */
 export async function addItem(
   context: CartContext,
   productId: string,
   qty: number,
+  variantId?: string,
 ): Promise<CartView> {
   const owner = requireOwner(context);
   await connectDB();
 
-  const product = await Product.findById(productId).select("status").lean();
+  const product = await Product.findById(productId)
+    .select("status variants")
+    .lean();
   if (!product) throw new NotFoundError("Product");
   if (product.status !== "published") {
     throw new BadRequestError("This product is not available for purchase");
   }
 
-  const filter = { ownerKind: owner.kind, ownerKey: owner.key };
+  if (variantId) {
+    const variant = product.variants?.find(
+      (candidate) => candidate._id.toString() === variantId,
+    );
+    if (!variant) {
+      throw new BadRequestError("That option is no longer available");
+    }
+    if (!variant.isActive) {
+      throw new BadRequestError("That option is not currently for sale");
+    }
+  }
 
-  // 1) Increment an existing line, atomically.
+  const filter = { ownerKind: owner.kind, ownerKey: owner.key };
+  // `?? null` keeps legacy lines (field absent) in the plain-line bucket,
+  // so `{ variant: null }` matches both shapes.
+  const lineMatch = { product: productId, variant: variantId ?? null };
+
+  // 1) Increment an existing line, atomically. Two conditions over the
+  //    same array need `$elemMatch` — separate paths could match two
+  //    different elements and increment the wrong line.
   let cart = await Cart.findOneAndUpdate(
-    { ...filter, "items.product": productId },
+    { ...filter, items: { $elemMatch: lineMatch } },
     { $inc: { "items.$.qty": qty } },
     { returnDocument: "after" },
   );
@@ -332,15 +391,19 @@ export async function addItem(
   if (!cart) {
     try {
       cart = await Cart.findOneAndUpdate(
-        { ...filter, "items.product": { $ne: productId } },
-        { $push: { items: { product: productId, qty, addedAt: new Date() } } },
+        { ...filter, items: { $not: { $elemMatch: lineMatch } } },
+        {
+          $push: {
+            items: { product: productId, variant: variantId ?? null, qty, addedAt: new Date() },
+          },
+        },
         { returnDocument: "after", upsert: true },
       );
     } catch (error) {
       if (!isDuplicateKeyError(error)) throw error;
       // Lost the create race — the cart exists now; retry as an increment.
       cart = await Cart.findOneAndUpdate(
-        { ...filter, "items.product": productId },
+        { ...filter, items: { $elemMatch: lineMatch } },
         { $inc: { "items.$.qty": qty } },
         { returnDocument: "after" },
       );
@@ -353,7 +416,7 @@ export async function addItem(
 
   // 3) Clamp a line that just grew past the per-line cap.
   await Cart.updateOne(
-    { ...filter, "items.product": productId, "items.qty": { $gt: CART_LIMITS.MAX_QTY } },
+    { ...filter, items: { $elemMatch: { ...lineMatch, qty: { $gt: CART_LIMITS.MAX_QTY } } } },
     { $set: { "items.$.qty": CART_LIMITS.MAX_QTY } },
   );
 

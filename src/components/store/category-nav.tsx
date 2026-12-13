@@ -6,13 +6,17 @@ import { listCategories } from "@/services/catalog.service";
 /**
  * Category links in the header nav.
  *
+ * Top-level categories only (Phase 13): sub-categories live on their
+ * parent's page as chips, otherwise the bar would grow past the screen
+ * as the taxonomy deepens.
+ *
  * The DB read is deferred to request time with `connection()` so `next build`
  * never needs a database; the header shell still prerenders instantly.
  */
 export async function CategoryNav() {
   await connection();
 
-  const categories = await listCategories();
+  const categories = await listCategories({ rootOnly: true });
 
   return (
     <nav aria-label="Categories" className="-mx-4 overflow-x-auto px-4">

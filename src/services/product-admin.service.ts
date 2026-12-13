@@ -8,6 +8,8 @@ import { hasPermission } from "@/lib/permissions";
 import { validateImageBuffer } from "@/lib/utils/image";
 import { buildPaginationMeta } from "@/lib/utils/pagination";
 import { slugify } from "@/lib/utils/slug";
+import { deriveFromVariants } from "@/lib/catalog/variants";
+import { normalizeSeo } from "@/lib/catalog/seo";
 import { IMAGE_UPLOAD, type ProductStatus } from "@/config/constants";
 import { Brand } from "@/models/Brand";
 import { Category } from "@/models/Category";
@@ -15,12 +17,14 @@ import {
   Product,
   type ProductApprovalStatus,
   type ProductSchemaType,
+  type ProductVariant,
 } from "@/models/Product";
 import { ProductImage } from "@/models/ProductImage";
 import type {
   ApprovalActionInput,
   CreateProductInput,
   ListAdminProductsQuery,
+  ProductVariantInput,
   UpdateImageInput,
   UpdateProductInput,
 } from "@/lib/validations/admin.schema";
@@ -71,6 +75,22 @@ export interface AdminProductDetail extends AdminProductListItem {
   description: string;
   tags: string[];
   images: ProductImageDTO[];
+  /** Sellable options (Phase 13); empty = single-SKU product. */
+  variants: ProductVariantView[];
+  /** SEO overrides; absent = fall back to name / description. */
+  seo?: { title?: string; description?: string };
+  lowStockThreshold: number;
+}
+
+/** A variant row as the product form renders it (id is stable across saves). */
+export interface ProductVariantView {
+  id: string;
+  label: string;
+  sku?: string;
+  price: number;
+  compareAtPrice?: number;
+  stock: number;
+  isActive: boolean;
 }
 
 interface AdminRelations {
@@ -172,6 +192,19 @@ function toListItem(
   };
 }
 
+/** Maps an embedded variant row to the shape the product form edits. */
+function toVariantView(variant: ProductVariant): ProductVariantView {
+  return {
+    id: variant._id.toString(),
+    label: variant.label,
+    sku: variant.sku ?? undefined,
+    price: variant.price,
+    compareAtPrice: variant.compareAtPrice ?? undefined,
+    stock: variant.stock,
+    isActive: variant.isActive,
+  };
+}
+
 function toDetail(
   doc: ProductSchemaType,
   relations: AdminRelations,
@@ -182,6 +215,9 @@ function toDetail(
     description: doc.description,
     tags: doc.tags ?? [],
     images: relations.imagesByProduct.get(id) ?? [],
+    variants: (doc.variants ?? []).map(toVariantView),
+    seo: normalizeSeo(doc.seo),
+    lowStockThreshold: doc.lowStockThreshold ?? 5,
   };
 }
 
@@ -288,6 +324,43 @@ function assertSchedule(publishAt: Date, status: ProductStatus): void {
   }
 }
 
+/**
+ * Maps validated variant input onto embedded sub-documents.
+ *
+ * A sent `id` is preserved (the cart line and the order snapshot point at
+ * it); rows without one are brand new and get a fresh ObjectId. Anything
+ * the client does not send is simply absent from the array — the update
+ * path replaces the whole list, so an omitted row is a deleted row.
+ */
+function toVariantDocs(input: readonly ProductVariantInput[]): ProductVariant[] {
+  return input.map((variant) => ({
+    _id: variant.id ? new Types.ObjectId(variant.id) : new Types.ObjectId(),
+    label: variant.label,
+    ...(variant.sku ? { sku: variant.sku } : {}),
+    price: variant.price,
+    ...(variant.compareAtPrice !== undefined
+      ? { compareAtPrice: variant.compareAtPrice }
+      : {}),
+    stock: variant.stock,
+    isActive: variant.isActive,
+  }));
+}
+
+/** Stable serialisation used to decide whether a variant list changed. */
+function canonicalVariants(variants: readonly ProductVariant[]): string {
+  return JSON.stringify(
+    variants.map((variant) => [
+      variant._id.toString(),
+      variant.label,
+      variant.sku ?? null,
+      variant.price,
+      variant.compareAtPrice ?? null,
+      variant.stock,
+      variant.isActive,
+    ]),
+  );
+}
+
 async function deriveUniqueSlug(name: string): Promise<string> {
   const base = slugify(name);
   let candidate = base;
@@ -350,6 +423,12 @@ export async function createProduct(
   const slug = input.slug ?? (await deriveUniqueSlug(input.name));
   if (input.slug) await ensureSlugAvailable(input.slug);
 
+  // Phase 13: a non-empty variant list owns the product's money/stock —
+  // the form's price/stock boxes are read-only in that mode and the
+  // derived values are what every listing query will see.
+  const variants = toVariantDocs(input.variants ?? []);
+  const derived = deriveFromVariants(variants);
+
   let doc: ProductSchemaType;
   try {
     doc = await Product.create({
@@ -359,14 +438,17 @@ export async function createProduct(
       category: input.category,
       brand: input.brand,
       sku: input.sku || undefined,
-      price: input.price,
-      compareAtPrice: input.compareAtPrice,
-      stock: input.stock,
+      price: derived ? derived.price : input.price,
+      compareAtPrice: derived ? derived.compareAtPrice : input.compareAtPrice,
+      stock: derived ? derived.stock : input.stock,
       tags: input.tags,
       status: input.status,
       publishAt: input.publishAt ?? null,
       approval: { status: approvalStatus, by: actor.id, at: new Date() },
       isFeatured: input.isFeatured,
+      variants,
+      seo: normalizeSeo(input.seo),
+      lowStockThreshold: input.lowStockThreshold,
     });
   } catch (error) {
     if (isDuplicateKeyError(error)) {
@@ -424,15 +506,27 @@ export async function updateProduct(
     await ensureSlugAvailable(input.slug);
   }
 
-  // Cross-field check against the *final* values, not just this payload.
-  const finalPrice = input.price ?? doc.price;
-  const finalCompareAt = input.clearCompareAtPrice
-    ? undefined
-    : (input.compareAtPrice ?? doc.compareAtPrice);
-  if (finalCompareAt !== undefined && finalCompareAt <= finalPrice) {
-    throw new BadRequestError("Compare-at price must be higher than the selling price", [
-      { path: "compareAtPrice", message: "Compare-at price must be higher than the selling price" },
-    ]);
+  // Phase 13: a variant list (when sent) owns the money/stock fields, so
+  // the single-SKU cross-field check below only runs for classic
+  // products — each variant already carries its own compare-at rule in
+  // the Zod schema, and `deriveFromVariants()` never emits a
+  // compare-at at or below the derived price.
+  const nextVariants =
+    input.variants !== undefined ? toVariantDocs(input.variants) : undefined;
+  const derived =
+    nextVariants !== undefined ? deriveFromVariants(nextVariants) ?? undefined : undefined;
+
+  if (derived === undefined) {
+    // Cross-field check against the *final* values, not just this payload.
+    const finalPrice = input.price ?? doc.price;
+    const finalCompareAt = input.clearCompareAtPrice
+      ? undefined
+      : (input.compareAtPrice ?? doc.compareAtPrice);
+    if (finalCompareAt !== undefined && finalCompareAt <= finalPrice) {
+      throw new BadRequestError("Compare-at price must be higher than the selling price", [
+        { path: "compareAtPrice", message: "Compare-at price must be higher than the selling price" },
+      ]);
+    }
   }
 
   // Scheduling needs the *stored* status (the schema can't see it).
@@ -470,11 +564,34 @@ export async function updateProduct(
     doc.sku = input.sku;
     changedFields.push("sku");
   }
-  if (input.price !== undefined && input.price !== doc.price) {
-    doc.price = input.price;
+  // --- Phase 13: variants + the fields they derive -------------------
+  if (nextVariants !== undefined) {
+    const before = canonicalVariants(doc.variants ?? []);
+    if (canonicalVariants(nextVariants) !== before) {
+      doc.variants = nextVariants;
+      changedFields.push("variants");
+    }
+  }
+
+  const targetPrice = derived ? derived.price : input.price;
+  if (targetPrice !== undefined && targetPrice !== doc.price) {
+    doc.price = targetPrice;
     changedFields.push("price");
   }
-  if (input.clearCompareAtPrice && doc.compareAtPrice !== undefined) {
+
+  if (derived !== undefined) {
+    // Derived mode: the block mirrors the active variants exactly, so a
+    // missing compare-at actively clears a stale one.
+    if (derived.compareAtPrice === undefined) {
+      if (doc.compareAtPrice !== undefined) {
+        doc.compareAtPrice = undefined;
+        changedFields.push("compareAtPrice");
+      }
+    } else if (derived.compareAtPrice !== doc.compareAtPrice) {
+      doc.compareAtPrice = derived.compareAtPrice;
+      changedFields.push("compareAtPrice");
+    }
+  } else if (input.clearCompareAtPrice && doc.compareAtPrice !== undefined) {
     doc.compareAtPrice = undefined;
     changedFields.push("compareAtPrice");
   } else if (
@@ -484,9 +601,27 @@ export async function updateProduct(
     doc.compareAtPrice = input.compareAtPrice;
     changedFields.push("compareAtPrice");
   }
-  if (input.stock !== undefined && input.stock !== doc.stock) {
-    doc.stock = input.stock;
+
+  const targetStock = derived ? derived.stock : input.stock;
+  if (targetStock !== undefined && targetStock !== doc.stock) {
+    doc.stock = targetStock;
     changedFields.push("stock");
+  }
+
+  if (input.seo !== undefined) {
+    const nextSeo = normalizeSeo(input.seo);
+    if (JSON.stringify(normalizeSeo(doc.seo) ?? null) !== JSON.stringify(nextSeo ?? null)) {
+      doc.seo = nextSeo;
+      changedFields.push("seo");
+    }
+  }
+
+  if (
+    input.lowStockThreshold !== undefined &&
+    input.lowStockThreshold !== doc.lowStockThreshold
+  ) {
+    doc.lowStockThreshold = input.lowStockThreshold;
+    changedFields.push("lowStockThreshold");
   }
   if (input.tags !== undefined) {
     const next = [...new Set(input.tags)];

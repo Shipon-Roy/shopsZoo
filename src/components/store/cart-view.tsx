@@ -154,6 +154,13 @@ export function CartView({ cart }: { cart: CartViewModel }) {
                       line.name
                     )}
                   </p>
+                  {line.variantLabel ? (
+                    <p className="text-xs text-muted-foreground">
+                      <span className="rounded border px-1.5 py-0.5">
+                        {line.variantLabel}
+                      </span>
+                    </p>
+                  ) : null}
                   {!line.available ? (
                     <span className="text-xs font-medium text-destructive">
                       No longer available

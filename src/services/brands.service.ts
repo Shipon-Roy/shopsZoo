@@ -16,6 +16,7 @@ import type {
 import type { PaginationMeta } from "@/types/api";
 
 import { recordActivity } from "./activity-log.service";
+import { deleteTaxonomyImage, listTaxonomyImages } from "./taxonomy-images.service";
 
 /**
  * Write-side service for brands (Phase 4 dashboard).
@@ -30,6 +31,8 @@ export interface AdminBrandDTO {
   slug: string;
   description?: string;
   isActive: boolean;
+  /** Logo URL when one has been uploaded (Phase 13). */
+  imageUrl?: string;
   /** Products referencing this brand, in any status. */
   productCount: number;
   /** Of those, how many are visible on the storefront. */
@@ -41,6 +44,7 @@ export interface AdminBrandDTO {
 function toAdminDTO(
   doc: BrandSchemaType,
   counts: { total: number; published: number },
+  imageUrl?: string,
 ): AdminBrandDTO {
   return {
     id: doc._id.toString(),
@@ -48,6 +52,7 @@ function toAdminDTO(
     slug: doc.slug,
     description: doc.description ?? undefined,
     isActive: doc.isActive,
+    ...(imageUrl ? { imageUrl } : {}),
     productCount: counts.total,
     publishedCount: counts.published,
     createdAt: doc.createdAt,
@@ -108,9 +113,18 @@ export async function listBrandsAdmin(
     countByBrand(),
   ]);
 
+  const images = await listTaxonomyImages(
+    "brand",
+    docs.map((doc) => doc._id.toString()),
+  );
+
   return {
     items: docs.map((doc) =>
-      toAdminDTO(doc, counts.get(doc._id.toString()) ?? { total: 0, published: 0 }),
+      toAdminDTO(
+        doc,
+        counts.get(doc._id.toString()) ?? { total: 0, published: 0 },
+        images.get(doc._id.toString())?.url,
+      ),
     ),
     meta: buildPaginationMeta(query.page, query.limit, total),
   };
@@ -123,8 +137,15 @@ export async function getBrandAdmin(id: string): Promise<AdminBrandDTO | null> {
   const doc = await Brand.findById(id).lean();
   if (!doc) return null;
 
-  const counts = await countByBrand();
-  return toAdminDTO(doc, counts.get(doc._id.toString()) ?? { total: 0, published: 0 });
+  const [counts, images] = await Promise.all([
+    countByBrand(),
+    listTaxonomyImages("brand", [id]),
+  ]);
+  return toAdminDTO(
+    doc,
+    counts.get(doc._id.toString()) ?? { total: 0, published: 0 },
+    images.get(id)?.url,
+  );
 }
 
 async function ensureSlugAvailable(slug: string): Promise<void> {
@@ -210,8 +231,15 @@ export async function updateBrand(
   }
 
   if (changedFields.length === 0) {
-    const counts = await countByBrand();
-    return toAdminDTO(doc, counts.get(id) ?? { total: 0, published: 0 });
+    const [counts, images] = await Promise.all([
+      countByBrand(),
+      listTaxonomyImages("brand", [id]),
+    ]);
+    return toAdminDTO(
+      doc,
+      counts.get(id) ?? { total: 0, published: 0 },
+      images.get(id)?.url,
+    );
   }
 
   try {
@@ -235,8 +263,11 @@ export async function updateBrand(
     ...requestMeta,
   });
 
-  const counts = await countByBrand();
-  return toAdminDTO(doc, counts.get(id) ?? { total: 0, published: 0 });
+  const [counts, images] = await Promise.all([
+    countByBrand(),
+    listTaxonomyImages("brand", [id]),
+  ]);
+  return toAdminDTO(doc, counts.get(id) ?? { total: 0, published: 0 }, images.get(id)?.url);
 }
 
 /**
@@ -262,6 +293,11 @@ export async function deleteBrand(
   }
 
   await Brand.deleteOne({ _id: id });
+
+  // Best-effort: an orphaned logo row would keep serving bytes forever.
+  await deleteTaxonomyImage("brand", id, doc.name, actor, requestMeta).catch(
+    () => undefined,
+  );
 
   await recordActivity({
     actor: actor.id,

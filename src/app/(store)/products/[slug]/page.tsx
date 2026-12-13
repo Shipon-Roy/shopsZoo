@@ -11,6 +11,7 @@ import { RatingStars } from "@/components/store/rating-stars";
 import { ReviewsSection } from "@/components/store/reviews-section";
 import { ReviewsSkeleton } from "@/components/store/skeletons";
 import { StockBadge } from "@/components/store/stock-badge";
+import { seoDescriptionFor, seoTitleFor } from "@/lib/catalog/seo";
 import { flattenSearchParams } from "@/lib/utils/query";
 import { parseReviewsQuery } from "@/lib/validations/review.schema";
 import { getProductBySlug, getRelatedProducts } from "@/services/products.service";
@@ -33,13 +34,15 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
 
   if (!product) return { title: "Product not found" };
 
-  const description = product.description.slice(0, 160);
+  // Phase 13: per-product SEO overrides win over name/description.
+  const title = seoTitleFor(product.seo, product.name);
+  const description = seoDescriptionFor(product.seo, product.description);
 
   return {
-    title: product.name,
+    title,
     description,
     openGraph: {
-      title: product.name,
+      title,
       description,
       type: "website",
       ...(product.image
@@ -158,8 +161,20 @@ export default async function ProductPage({ params, searchParams }: PageProps) {
             {product.brand ? (
               <Link
                 href={`/brands/${product.brand.slug}`}
-                className="font-medium text-foreground underline-offset-4 hover:underline"
+                className="flex items-center gap-1.5 font-medium text-foreground underline-offset-4 hover:underline"
               >
+                {product.brand.imageUrl ? (
+                  // Brand logos come from a dynamic MongoDB-backed API
+                  // path; next/image would need a remote pattern.
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={product.brand.imageUrl}
+                    alt=""
+                    width={20}
+                    height={20}
+                    className="size-5 rounded border bg-muted object-contain"
+                  />
+                ) : null}
                 {product.brand.name}
               </Link>
             ) : null}
@@ -182,14 +197,21 @@ export default async function ProductPage({ params, searchParams }: PageProps) {
             count={product.rating.count}
           />
 
-          <div className="flex flex-wrap items-center gap-4">
-            <Price
-              price={product.price}
-              compareAtPrice={product.compareAtPrice}
-              className="text-2xl"
-            />
-            <StockBadge stock={product.stock} />
-          </div>
+          {/* With options the price/stock follow the selected chip, so
+              PurchaseActions renders them there instead of here. */}
+          {product.variants.length === 0 ? (
+            <div className="flex flex-wrap items-center gap-4">
+              <Price
+                price={product.price}
+                compareAtPrice={product.compareAtPrice}
+                className="text-2xl"
+              />
+              <StockBadge
+                stock={product.stock}
+                threshold={product.lowStockThreshold}
+              />
+            </div>
+          ) : null}
 
           {product.sku ? (
             <p className="text-xs text-muted-foreground">SKU: {product.sku}</p>
@@ -201,7 +223,11 @@ export default async function ProductPage({ params, searchParams }: PageProps) {
               name: product.name,
               slug: product.slug,
               stock: product.stock,
+              price: product.price,
+              compareAtPrice: product.compareAtPrice,
+              lowStockThreshold: product.lowStockThreshold,
             }}
+            variants={product.variants}
           />
 
           <p className="text-sm leading-relaxed text-muted-foreground">

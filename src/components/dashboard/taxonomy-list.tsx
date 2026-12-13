@@ -24,6 +24,7 @@ import {
 import {
   getCategoryAdmin,
   listCategoriesAdmin,
+  listCategoryOptions,
 } from "@/services/categories.service";
 
 /** The columns both tables share (categories add a sort order). */
@@ -32,6 +33,8 @@ interface TaxonomyRow {
   name: string;
   slug: string;
   description?: string;
+  /** `null` = top-level category (Phase 13). */
+  parent?: string | null;
   isActive: boolean;
   sortOrder?: number;
   productCount: number;
@@ -100,6 +103,38 @@ export async function TaxonomyList({ kind, searchParams }: TaxonomyListProps) {
   const [listing, editing] = await Promise.all([loadRows(), loadEditing()]);
   if (editId && !editing) notFound();
 
+  // Every category (for the parent select and the table's "under X"
+  // hint). One indexed query — the categories page is the only caller.
+  const allCategories = isCategory ? await listCategoryOptions() : [];
+  const nameById = new Map(allCategories.map((option) => [option.id, option.name]));
+
+  // A category may not become its own ancestor, and the form must not
+  // even offer the choice: exclude the row being edited plus everything
+  // beneath it. The server re-walks the chain regardless (belt and braces).
+  const blockedParents = new Set<string>();
+  if (editing) {
+    const childrenOf = new Map<string, string[]>();
+    for (const option of allCategories) {
+      if (!option.parent) continue;
+      const bucket = childrenOf.get(option.parent);
+      if (bucket) bucket.push(option.id);
+      else childrenOf.set(option.parent, [option.id]);
+    }
+
+    const queue = [editing.id];
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      blockedParents.add(current);
+      for (const child of childrenOf.get(current) ?? []) {
+        if (!blockedParents.has(child)) queue.push(child);
+      }
+    }
+  }
+
+  const parentOptions = allCategories
+    .filter((option) => !blockedParents.has(option.id))
+    .map((option) => ({ id: option.id, name: option.name }));
+
   const filterParams: Record<string, string | undefined> = {
     q: query.q,
     status: query.status === "all" ? undefined : query.status,
@@ -157,7 +192,11 @@ export async function TaxonomyList({ kind, searchParams }: TaxonomyListProps) {
       {showForm ? (
         <Card>
           <CardContent className="pt-6">
-            <TaxonomyForm kind={kind} initial={editing ?? undefined} />
+            <TaxonomyForm
+              kind={kind}
+              initial={editing ?? undefined}
+              parents={parentOptions}
+            />
           </CardContent>
         </Card>
       ) : null}
@@ -192,6 +231,11 @@ export async function TaxonomyList({ kind, searchParams }: TaxonomyListProps) {
                     <tr key={row.id} className="border-b last:border-0 hover:bg-muted/40">
                       <td className="px-4 py-3">
                         <p className="font-medium">{row.name}</p>
+                        {row.parent ? (
+                          <p className="text-xs text-muted-foreground">
+                            under {nameById.get(row.parent) ?? "parent category"}
+                          </p>
+                        ) : null}
                         {row.description ? (
                           <p className="max-w-md truncate text-xs text-muted-foreground">
                             {row.description}

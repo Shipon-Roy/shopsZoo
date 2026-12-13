@@ -35,6 +35,11 @@ export const createCategorySchema = z.object({
   /** Derived from `name` when omitted. */
   slug: slugSchema.optional(),
   description: descriptionSchema,
+  /**
+   * Parent category id (Phase 13). Omitted = top-level category, which
+   * is what the navigation and the homepage tiles render.
+   */
+  parent: objectIdSchema.nullable().optional(),
   isActive: z.boolean().default(true),
   sortOrder: z.coerce.number().int().min(-1000).max(1000).default(0),
 });
@@ -55,6 +60,13 @@ export const updateCategorySchema = z
     name: nameSchema.optional(),
     slug: slugSchema.optional(),
     description: z.string().trim().max(500, "Description is too long").optional(),
+    /**
+     * New parent (Phase 13): absent keeps the current one, `null`
+     * promotes the category to the top level, an id re-parents it. The
+     * service walks the chain to reject a category becoming its own
+     * ancestor.
+     */
+    parent: objectIdSchema.nullable().optional(),
     isActive: z.boolean().optional(),
     sortOrder: z.coerce.number().int().min(-1000).max(1000).optional(),
   })
@@ -120,6 +132,79 @@ const publishAtSchema = z.preprocess(
   z.coerce.date({ error: "Enter a valid date and time" }).optional(),
 );
 
+/**
+ * One sellable option of a product (Phase 13).
+ *
+ * Labels are unique within a product (checked in the superRefine below)
+ * because the cart line and the order snapshot key off the variant id —
+ * two identical labels would be indistinguishable in support tickets.
+ */
+export const productVariantSchema = z.object({
+  /**
+   * Existing sub-document id on edit. Absent = a brand-new option (the
+   * service generates the id), so the form can append rows while keeping
+   * the ones already in a customer's cart pointing at the same option.
+   */
+  id: objectIdSchema.optional(),
+  label: z.string().trim().min(1, "Variant label is required").max(120, "Label is too long"),
+  sku: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .max(64, "SKU is too long")
+    .optional(),
+  price: priceSchema,
+  compareAtPrice: priceSchema.optional(),
+  stock: z.coerce.number().int().min(0, "Stock cannot be negative").default(0),
+  isActive: z.boolean().default(true),
+});
+
+export type ProductVariantInput = z.infer<typeof productVariantSchema>;
+
+/** Per-product SEO overrides for `generateMetadata()` (Phase 13). */
+export const productSeoSchema = z.object({
+  title: z
+    .string()
+    .trim()
+    .max(70, "SEO title should be 70 characters or fewer")
+    .optional(),
+  description: z
+    .string()
+    .trim()
+    .max(160, "SEO description should be 160 characters or fewer")
+    .optional(),
+});
+
+export type ProductSeoInput = z.infer<typeof productSeoSchema>;
+
+/** Per-product "only N left" trigger (Phase 13). */
+export const lowStockThresholdSchema = z.coerce
+  .number()
+  .int("Threshold must be a whole number")
+  .min(0, "Threshold cannot be negative")
+  .max(1000, "Threshold is too high");
+
+/** Rejects duplicate variant labels (case-insensitive, trimmed). */
+function checkVariantLabels(
+  variants: readonly { label: string }[] | undefined,
+  ctx: z.RefinementCtx,
+  path: readonly [string, ...(string | number)[]] = ["variants"],
+): void {
+  if (!variants) return;
+  const seen = new Set<string>();
+  variants.forEach((variant, index) => {
+    const key = variant.label.trim().toLowerCase();
+    if (seen.has(key)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [...path, index, "label"],
+        message: "Variant labels must be unique",
+      });
+    }
+    seen.add(key);
+  });
+}
+
 export const createProductSchema = z
   .object({
     name: z.string().trim().min(1, "Name is required").max(200, "Name is too long"),
@@ -146,13 +231,43 @@ export const createProductSchema = z
     /** When set (draft only) the product publishes itself at this time. */
     publishAt: publishAtSchema.optional(),
     isFeatured: z.boolean().default(false),
+    /**
+     * Sellable options (Phase 13). An empty array (or omission) keeps the
+     * classic single-SKU shape; a non-empty array makes the service
+     * *derive* the product-level `price` / `stock` / `compareAtPrice`
+     * from the active variants.
+     */
+    variants: z.array(productVariantSchema).max(50, "At most 50 variants").optional(),
+    /** SEO overrides; absent = fall back to name / description. */
+    seo: productSeoSchema.optional(),
+    lowStockThreshold: lowStockThresholdSchema.default(5),
   })
   .superRefine((value, ctx) => {
-    if (value.compareAtPrice !== undefined && value.compareAtPrice <= value.price) {
+    checkVariantLabels(value.variants, ctx);
+
+    const hasVariants = (value.variants?.length ?? 0) > 0;
+    if (!hasVariants && value.compareAtPrice !== undefined && value.compareAtPrice <= value.price) {
       ctx.addIssue({
         code: "custom",
         path: ["compareAtPrice"],
         message: "Compare-at price must be higher than the selling price",
+      });
+    }
+    if (hasVariants) {
+      // Product-level price/stock are derived, so only the per-variant
+      // compare-at rule applies — checked here because each variant's
+      // price is visible in this payload.
+      value.variants!.forEach((variant, index) => {
+        if (
+          variant.compareAtPrice !== undefined &&
+          variant.compareAtPrice <= variant.price
+        ) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["variants", index, "compareAtPrice"],
+            message: "Compare-at price must be higher than the selling price",
+          });
+        }
       });
     }
     if (value.publishAt !== undefined) {
@@ -210,12 +325,38 @@ export const updateProductSchema = z
     publishAt: publishAtSchema.optional(),
     /** Explicitly removes an existing schedule. */
     clearSchedule: z.boolean().optional(),
+    /**
+     * Replaces the whole variant list (Phase 13): absent keeps it, `[]`
+     * turns the product back into a single-SKU row. Variant ids that are
+     * not sent are treated as removed, so the form sends the full list
+     * on every save.
+     */
+    variants: z.array(productVariantSchema).max(50, "At most 50 variants").optional(),
+    /**
+     * Replaces the SEO block wholesale (Phase 13): a missing key inside
+     * clears that key. Absent `seo` keeps the stored block untouched.
+     */
+    seo: productSeoSchema.optional(),
+    lowStockThreshold: lowStockThresholdSchema.optional(),
   })
   .refine(
     (value) => Object.values(value).some((field) => field !== undefined),
     "Provide at least one field to update",
   )
   .superRefine((value, ctx) => {
+    checkVariantLabels(value.variants, ctx);
+    value.variants?.forEach((variant, index) => {
+      if (
+        variant.compareAtPrice !== undefined &&
+        variant.compareAtPrice <= variant.price
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["variants", index, "compareAtPrice"],
+          message: "Compare-at price must be higher than the selling price",
+        });
+      }
+    });
     // A "clear X" flag and an explicit value for X contradict each other.
     const pairs = [
       ["brand", "clearBrand"],

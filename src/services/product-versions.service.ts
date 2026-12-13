@@ -1,6 +1,7 @@
 import { Types } from "mongoose";
 
 import type { AuthContext } from "@/lib/auth/guards";
+import { normalizeSeo } from "@/lib/catalog/seo";
 import { connectDB } from "@/lib/db";
 import { ConflictError, NotFoundError } from "@/lib/errors/api-error";
 import { isDuplicateKeyError } from "@/lib/utils/mongo";
@@ -48,6 +49,13 @@ export const SNAPSHOT_FIELDS = [
   "tags",
   "isFeatured",
   "status",
+  // Phase 13: SEO + the per-product low-stock trigger. Variant rows are
+  // deliberately *not* snapshotted — they are an array of sub-documents
+  // with their own live stock, so restoring one would silently rewrite
+  // inventory that has already moved. Restoring re-applies everything
+  // except `variants` (documented limitation).
+  "seo",
+  "lowStockThreshold",
 ] as const;
 
 /** A version row as the dashboard renders it (labels hydrated). */
@@ -83,12 +91,17 @@ export function snapshotOfProduct(doc: ProductSchemaType): ProductVersionSnapsho
     tags: [...(doc.tags ?? [])],
     isFeatured: doc.isFeatured,
     status: doc.status,
+    seo: normalizeSeo(doc.seo),
+    // Coalesced so a row written before Phase 13 (or a doc hydrated
+    // without the path) still yields a usable, restorable number.
+    lowStockThreshold: doc.lowStockThreshold ?? 5,
   };
 }
 
 /**
  * Normalised equality for snapshot fields: ObjectIds compare by string,
- * `undefined` and `null` both mean "absent", arrays compare element-wise.
+ * `undefined` and `null` both mean "absent", arrays compare element-wise
+ * and plain objects (the SEO block) compare by content.
  */
 function sameValue(a: unknown, b: unknown): boolean {
   const norm = (value: unknown): unknown => {
@@ -100,6 +113,14 @@ function sameValue(a: unknown, b: unknown): boolean {
   const right = norm(b);
   if (Array.isArray(left) || Array.isArray(right)) {
     return JSON.stringify(left ?? []) === JSON.stringify(right ?? []);
+  }
+  if (
+    left !== null &&
+    right !== null &&
+    typeof left === "object" &&
+    typeof right === "object"
+  ) {
+    return JSON.stringify(left) === JSON.stringify(right);
   }
   return left === right;
 }
@@ -359,6 +380,12 @@ export async function restoreProductVersion(
   doc.tags = [...snap.tags];
   doc.isFeatured = snap.isFeatured;
   doc.status = snap.status;
+  // Phase 13: `undefined` unsets the block, so restoring a pre-Phase-13
+  // version cleanly removes the SEO overrides instead of leaving stale
+  // meta text behind. `variants` is intentionally left alone (see
+  // SNAPSHOT_FIELDS).
+  doc.seo = normalizeSeo(snap.seo);
+  doc.lowStockThreshold = snap.lowStockThreshold ?? 5;
 
   try {
     await doc.save();

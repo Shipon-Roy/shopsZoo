@@ -153,6 +153,7 @@ async function OrderDetail({ params }: PageProps) {
                             <div className="min-w-0">
                               <p className="truncate font-medium">{item.name}</p>
                               <p className="truncate text-xs text-muted-foreground">
+                                {item.variantLabel ? `${item.variantLabel} · ` : ""}
                                 {item.slug}
                                 {item.sku ? ` · ${item.sku}` : ""}
                               </p>

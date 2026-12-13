@@ -136,6 +136,11 @@ async function OrderDetailSection({ params }: PageProps) {
                       </Link>
                     </p>
                     <p className="text-xs text-muted-foreground">
+                      {item.variantLabel ? (
+                        <span className="mr-2 rounded border px-1.5 py-0.5">
+                          {item.variantLabel}
+                        </span>
+                      ) : null}
                       {formatPrice(item.price)} × {item.qty}
                       {item.sku ? <> · SKU {item.sku}</> : null}
                     </p>

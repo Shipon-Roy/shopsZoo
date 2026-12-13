@@ -12,8 +12,12 @@ import type { ListProductsQuery } from "@/lib/validations/catalog.schema";
  */
 
 export interface ProductFilterContext {
-  /** Resolved category id — only applied when the slug existed. */
-  categoryId?: string;
+  /**
+   * Resolved category id — only applied when the slug existed. A single
+   * id matches that category exactly; an array (a category page listing
+   * its whole subtree, Phase 13) matches any of them.
+   */
+  categoryId?: string | string[];
   /** Resolved brand id — only applied when the slug existed. */
   brandId?: string;
 }
@@ -47,8 +51,13 @@ export function buildProductFilter(
     ];
   }
 
-  if (context.categoryId) {
-    filter.category = context.categoryId;
+  if (context.categoryId !== undefined) {
+    const ids = Array.isArray(context.categoryId)
+      ? context.categoryId
+      : [context.categoryId];
+    // A single id stays an equality match (the common case, and the
+    // cheapest plan); a subtree needs `$in`.
+    filter.category = ids.length === 1 ? ids[0] : { $in: ids };
   }
 
   if (context.brandId) {

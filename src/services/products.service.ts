@@ -1,6 +1,8 @@
 import { connectDB } from "@/lib/db";
 import { buildProductFilter, buildProductSort } from "@/lib/catalog/filter";
+import { normalizeSeo } from "@/lib/catalog/seo";
 import { buildPaginationMeta } from "@/lib/utils/pagination";
+import { listTaxonomyImages } from "@/services/taxonomy-images.service";
 import type { PaginationMeta } from "@/types/api";
 import { Brand } from "@/models/Brand";
 import { Category } from "@/models/Category";
@@ -25,6 +27,8 @@ export interface RelationRef {
   id: string;
   name: string;
   slug: string;
+  /** Brand logo / category cover URL, when one exists (Phase 13). */
+  imageUrl?: string;
 }
 
 export interface ProductImageDTO {
@@ -58,6 +62,27 @@ export interface ProductDetail extends ProductSummary {
   tags: string[];
   sku?: string;
   images: ProductImageDTO[];
+  /**
+   * Sellable options (Phase 13) in display order; empty = single-SKU.
+   * Only *active* options are ever sellable — the storefront filters,
+   * the dashboard sees the full list through `product-admin.service`.
+   */
+  variants: ProductVariantDTO[];
+  /** SEO overrides for `generateMetadata()`; absent = name/description. */
+  seo?: { title?: string; description?: string };
+  /** "Only N left" trigger used by the stock badge (Phase 13). */
+  lowStockThreshold: number;
+}
+
+/** One variant as the storefront renders it (chip, cart line, invoice). */
+export interface ProductVariantDTO {
+  id: string;
+  label: string;
+  price: number;
+  compareAtPrice?: number;
+  stock: number;
+  /** Always `true` here — inactive options never leave `product-admin`. */
+  isActive: boolean;
 }
 
 interface Relations {
@@ -183,6 +208,18 @@ function toDetail(doc: ProductSchemaType, relations: Relations): ProductDetail {
     tags: doc.tags ?? [],
     sku: doc.sku ?? undefined,
     images,
+    variants: (doc.variants ?? [])
+      .filter((variant) => variant.isActive)
+      .map((variant) => ({
+        id: variant._id.toString(),
+        label: variant.label,
+        price: variant.price,
+        compareAtPrice: variant.compareAtPrice ?? undefined,
+        stock: variant.stock,
+        isActive: variant.isActive,
+      })),
+    seo: normalizeSeo(doc.seo),
+    lowStockThreshold: doc.lowStockThreshold ?? 5,
   };
 }
 
@@ -239,16 +276,23 @@ async function flipDuePublishes(): Promise<void> {
  *
  * An unknown category/brand slug yields an empty page rather than an error —
  * the URL is still valid, it simply matches nothing.
+ *
+ * `options.categoryIds` overrides the slug lookup with an explicit id
+ * list (Phase 13): a category page passes its whole subtree, so
+ * "Electronics" also lists what lives under "Phones".
  */
 export async function listProducts(
   query: ListProductsQuery,
+  options: { categoryIds?: string[] } = {},
 ): Promise<{ items: ProductSummary[]; meta: PaginationMeta }> {
   await connectDB();
   await flipDuePublishes();
 
-  const context: { categoryId?: string; brandId?: string } = {};
+  const context: { categoryId?: string | string[]; brandId?: string } = {};
 
-  if (query.category) {
+  if (options.categoryIds) {
+    context.categoryId = options.categoryIds;
+  } else if (query.category) {
     const category = await Category.findOne({ slug: query.category, isActive: true })
       .select("_id")
       .lean();
@@ -299,6 +343,16 @@ export async function getProductBySlug(slug: string): Promise<ProductDetail | nu
   if (!doc) return null;
 
   const relations = await loadRelations([doc]);
+
+  // Phase 13: the detail page shows the brand's logo. One metadata-only
+  // query, only ever run for a single product — list pages never pay for it.
+  if (doc.brand) {
+    const brandId = doc.brand.toString();
+    const logo = (await listTaxonomyImages("brand", [brandId])).get(brandId);
+    const ref = relations.brands.get(brandId);
+    if (logo && ref) ref.imageUrl = logo.url;
+  }
+
   return toDetail(doc, relations);
 }
 
@@ -322,6 +376,26 @@ export async function getNewArrivals(limit = 8): Promise<ProductSummary[]> {
 
   const docs = await Product.find({ status: "published" })
     .sort({ createdAt: -1, _id: -1 })
+    .limit(limit)
+    .lean();
+
+  return hydrate(docs);
+}
+
+/**
+ * Home page "Best sellers" rail (Phase 13).
+ *
+ * `soldCount` only ever moves when an order is placed, so the `$gt: 0`
+ * guard keeps products nobody has bought out of the rail — without it
+ * the section would just echo "New arrivals" with a different title.
+ * Ties break on recency so the row is deterministic.
+ */
+export async function getBestSellers(limit = 8): Promise<ProductSummary[]> {
+  await connectDB();
+  await flipDuePublishes();
+
+  const docs = await Product.find({ status: "published", soldCount: { $gt: 0 } })
+    .sort({ soldCount: -1, createdAt: -1, _id: -1 })
     .limit(limit)
     .lean();
 

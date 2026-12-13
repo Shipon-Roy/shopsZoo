@@ -50,7 +50,7 @@ export const POST = withApiHandler(async (req: NextRequest) => {
   const input = addToCartSchema.parse(await req.json());
 
   const context = await contextFrom(req, true);
-  const view = await addItem(context, input.product, input.qty);
+  const view = await addItem(context, input.product, input.qty, input.variant);
 
   return applyCartCookie(ok(view), context);
 });

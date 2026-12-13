@@ -66,6 +66,8 @@ export interface OrderItemView {
   compareAtPrice?: number;
   qty: number;
   image: ProductImageDTO | null;
+  /** Variant chosen at placement ("Large / Red"), when there was one. */
+  variantLabel?: string;
 }
 
 export interface OrderStatusEntryView {
@@ -133,6 +135,7 @@ async function hydrateItems(items: OrderItemSnapshot[]): Promise<OrderItemView[]
     compareAtPrice: item.compareAtPrice,
     qty: item.qty,
     image: item.imageId ? byId.get(item.imageId.toString()) ?? null : null,
+    ...(item.variantLabel ? { variantLabel: item.variantLabel } : {}),
   }));
 }
 
@@ -223,15 +226,39 @@ async function nextOrderNumber(): Promise<string> {
 interface StockReservation {
   id: Types.ObjectId;
   qty: number;
+  /** Set when the line sold a variant option (Phase 13). */
+  variantId?: Types.ObjectId;
 }
 
-/** Puts back stock/soldCount for lines already decremented. */
+/**
+ * Puts back stock/soldCount for lines already decremented.
+ *
+ * A variant line restores *both* pools in one atomic update: the
+ * option's own `variants.$.stock` and the product rollup that every
+ * listing query reads. If the option vanished while the order was in
+ * flight (an admin deleted it), the product-level rollback still runs so
+ * the rollup cannot be left short.
+ */
 async function releaseStock(reservations: StockReservation[]): Promise<void> {
-  for (const { id, qty } of reservations) {
-    await Product.updateOne(
-      { _id: id },
-      { $inc: { stock: qty, soldCount: -qty } },
-    ).catch(() => undefined);
+  for (const { id, qty, variantId } of reservations) {
+    if (variantId) {
+      const restored = await Product.updateOne(
+        { _id: id, "variants._id": variantId },
+        { $inc: { stock: qty, soldCount: -qty, "variants.$.stock": qty } },
+      ).catch(() => null);
+
+      if (restored && restored.matchedCount === 0) {
+        await Product.updateOne(
+          { _id: id },
+          { $inc: { stock: qty, soldCount: -qty } },
+        ).catch(() => undefined);
+      }
+    } else {
+      await Product.updateOne(
+        { _id: id },
+        { $inc: { stock: qty, soldCount: -qty } },
+      ).catch(() => undefined);
+    }
     // soldCount must never go negative (e.g. after an odd history).
     await Product.updateOne(
       { _id: id, soldCount: { $lt: 0 } },
@@ -261,22 +288,40 @@ export async function placeOrder(
 
   const productIds = cart.items.map((item) => item.product.toString());
   const products = await Product.find({ _id: { $in: productIds } })
-    .select("name slug sku price compareAtPrice stock status")
+    .select("name slug sku price compareAtPrice stock status variants")
     .lean();
   const byId = new Map(products.map((doc) => [doc._id.toString(), doc]));
 
   // Build the billable lines: published products only, stock-checked.
-  const lines: { item: (typeof cart.items)[number]; product: (typeof products)[number] }[] = [];
+  // A line that names a variant must still find it, active, on the
+  // product — an option the dashboard removed or paused is skipped
+  // exactly like an unpublished product, and the cart keeps showing it
+  // as unavailable until the customer drops it.
+  const lines: {
+    item: (typeof cart.items)[number];
+    product: (typeof products)[number];
+    variant?: (typeof products)[number]["variants"][number];
+  }[] = [];
   for (const item of cart.items) {
     const product = byId.get(item.product.toString());
     if (!product || product.status !== "published") continue;
 
-    if (product.stock < item.qty) {
+    const variantId = item.variant ? item.variant.toString() : undefined;
+    const variant = variantId
+      ? product.variants?.find((candidate) => candidate._id.toString() === variantId)
+      : undefined;
+    if (variantId && (!variant || !variant.isActive)) continue;
+
+    // The option's own pool is what actually has to cover the quantity;
+    // the product rollup mirrors it, so checking both is belt-and-braces
+    // against a stale rollup rather than a second source of truth.
+    const availableStock = variant ? variant.stock : product.stock;
+    if (availableStock < item.qty) {
       throw new ConflictError(
-        `Not enough stock for "${product.name}" — only ${product.stock} left`,
+        `Not enough stock for "${product.name}${variant ? ` — ${variant.label}` : ""}" — only ${availableStock} left`,
       );
     }
-    lines.push({ item, product });
+    lines.push({ item, product, ...(variant ? { variant } : {}) });
   }
 
   if (lines.length === 0) {
@@ -285,7 +330,10 @@ export async function placeOrder(
 
   // Totals are computed here — the body's numbers were never trusted.
   const totals = computeTotals(
-    lines.map(({ item, product }) => ({ price: product.price, qty: item.qty })),
+    lines.map(({ item, product, variant }) => ({
+      price: variant ? variant.price : product.price,
+      qty: item.qty,
+    })),
   );
 
   /* --- coupon: every rule against the live document ---------------- */
@@ -317,17 +365,22 @@ export async function placeOrder(
     if (!firstImageByProduct.has(key)) firstImageByProduct.set(key, image);
   }
 
-  const items: OrderItemSnapshot[] = lines.map(({ item, product }) => {
+  const items: OrderItemSnapshot[] = lines.map(({ item, product, variant }) => {
     const image = firstImageByProduct.get(product._id.toString());
     return {
       product: product._id,
       name: product.name,
       slug: product.slug,
-      sku: product.sku,
-      price: product.price,
-      compareAtPrice: product.compareAtPrice,
+      // A variant's own SKU wins when it has one — that is the code the
+      // warehouse actually picks.
+      sku: variant?.sku ?? product.sku,
+      price: variant ? variant.price : product.price,
+      compareAtPrice: variant
+        ? variant.compareAtPrice ?? undefined
+        : product.compareAtPrice,
       qty: item.qty,
       imageId: image?._id,
+      ...(variant ? { variantId: variant._id, variantLabel: variant.label } : {}),
     };
   });
 
@@ -337,17 +390,42 @@ export async function placeOrder(
   let couponReserved = false;
   let order;
   try {
-    for (const { item, product } of lines) {
+    for (const { item, product, variant } of lines) {
+      // Two array conditions must live in one `$elemMatch`, otherwise
+      // they could match different options; the positional `$` in the
+      // update then touches exactly the option that was tested.
+      const filter = variant
+        ? {
+            _id: product._id,
+            stock: { $gte: item.qty },
+            variants: {
+              $elemMatch: { _id: variant._id, stock: { $gte: item.qty } },
+            },
+          }
+        : { _id: product._id, stock: { $gte: item.qty } };
+
       const result = await Product.updateOne(
-        { _id: product._id, stock: { $gte: item.qty } },
-        { $inc: { stock: -item.qty, soldCount: item.qty } },
+        filter,
+        variant
+          ? {
+              $inc: {
+                stock: -item.qty,
+                soldCount: item.qty,
+                "variants.$.stock": -item.qty,
+              },
+            }
+          : { $inc: { stock: -item.qty, soldCount: item.qty } },
       );
       if (result.modifiedCount === 0) {
         throw new ConflictError(
-          `Not enough stock for "${product.name}" — someone else got the last units`,
+          `Not enough stock for "${product.name}${variant ? ` — ${variant.label}` : ""}" — someone else got the last units`,
         );
       }
-      reservations.push({ id: product._id, qty: item.qty });
+      reservations.push({
+        id: product._id,
+        qty: item.qty,
+        ...(variant ? { variantId: variant._id } : {}),
+      });
     }
 
     /* --- cart cleared only after stock is secured ------------------- */
@@ -453,11 +531,16 @@ export async function placeOrder(
     },
   });
 
+  // Per-product threshold (Phase 13): `$ifNull` keeps rows written
+  // before the field existed alerting at the old global default of 5,
+  // because a missing path inside `$expr` compares as "not less than".
   const lowStock = await Product.find({
     _id: { $in: lines.map((line) => line.product._id) },
-    stock: { $lte: LOW_STOCK_THRESHOLD },
+    $expr: {
+      $lte: ["$stock", { $ifNull: ["$lowStockThreshold", LOW_STOCK_THRESHOLD] }],
+    },
   })
-    .select("name stock slug")
+    .select("name stock slug lowStockThreshold")
     .lean();
 
   for (const product of lowStock) {
@@ -545,12 +628,37 @@ export async function getCustomerOrderByNumber(
  * matches nothing, and a `soldCount` smaller than `qty` is floored to 0
  * instead of going negative.
  */
+/**
+ * Puts back `qty` for every line of an order that is being cancelled.
+ *
+ * Variant lines restore the option's own pool *and* the product rollup
+ * — skipping the option would leave the rollup inflated and the option
+ * permanently out of stock after a cancel/return cycle.
+ */
 export async function restockOrderItems(
-  items: readonly { product: { toString(): string }; qty: number }[],
+  items: readonly {
+    product: { toString(): string };
+    qty: number;
+    variantId?: Types.ObjectId;
+  }[],
 ): Promise<void> {
   for (const item of items) {
     const productId = item.product.toString();
-    await Product.updateOne({ _id: productId }, { $inc: { stock: item.qty } });
+
+    if (item.variantId) {
+      const restored = await Product.updateOne(
+        { _id: productId, "variants._id": item.variantId },
+        { $inc: { stock: item.qty, "variants.$.stock": item.qty } },
+      );
+      if (restored.matchedCount === 0) {
+        // The option is gone (deleted while the order existed) — the
+        // rollup still has to come back.
+        await Product.updateOne({ _id: productId }, { $inc: { stock: item.qty } });
+      }
+    } else {
+      await Product.updateOne({ _id: productId }, { $inc: { stock: item.qty } });
+    }
+
     const dec = await Product.updateOne(
       { _id: productId, soldCount: { $gte: item.qty } },
       { $inc: { soldCount: -item.qty } },

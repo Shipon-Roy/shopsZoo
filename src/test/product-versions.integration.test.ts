@@ -234,7 +234,7 @@ describe("version recording", () => {
       changeType: "created",
       changedBy: { id: actor.id, name: actor.name },
     });
-    expect(items[0].changedFields).toHaveLength(12);
+    expect(items[0].changedFields).toHaveLength(14);
     expect(items[0].changedFields).toEqual(
       expect.arrayContaining([
         "name",
@@ -331,6 +331,7 @@ describe("version recording", () => {
           tags: [],
           isFeatured: false,
           status: "draft",
+          lowStockThreshold: 5,
         },
       });
 
