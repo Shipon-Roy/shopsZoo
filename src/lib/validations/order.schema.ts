@@ -77,6 +77,24 @@ export const createOrderSchema = z.object({
       "Coupon code may contain letters, numbers, dashes and underscores",
     )
     .optional(),
+  /**
+   * Idempotency key (Phase 14, §18): a client-generated token that
+   * identifies one checkout *attempt*. Retrying with the same key
+   * returns the order the first attempt created instead of placing a
+   * second one. The shape is checked here; ownership and uniqueness are
+   * enforced by the `(user, idempotencyKey)` partial unique index and
+   * the early replay lookup in `placeOrder()`.
+   */
+  idempotencyKey: z
+    .string()
+    .trim()
+    .min(8, "Idempotency key is too short")
+    .max(64, "Idempotency key is too long")
+    .regex(
+      /^[A-Za-z0-9_-]+$/,
+      "Idempotency key may contain letters, numbers, dashes and underscores",
+    )
+    .optional(),
 });
 
 export type CreateOrderInput = z.infer<typeof createOrderSchema>;

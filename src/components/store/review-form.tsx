@@ -18,18 +18,31 @@ type ReviewFormValues = z.input<typeof createReviewSchema>;
 type ReviewFormOutput = z.output<typeof createReviewSchema>;
 
 /**
- * "Write a review" form on the product page.
+ * "Write a review" form on the product page — also the inline editor
+ * for a customer's own review (Phase 14, §11).
  *
- * Rendered only for a customer with a delivered order containing the
- * product (the server decides that — this form is not a gate). The
- * server re-validates everything anyway: rating bounds, body length,
- * eligibility (403) and the one-review-per-product rule (409).
- * Moderation state always starts `pending` — the client cannot set it.
+ * Create mode renders for a customer with a delivered order containing
+ * the product (the server decides that — this form is not a gate).
+ * Edit mode (`edit` prop) starts collapsed behind an "Edit review"
+ * button and PATCHes `/api/account/reviews/[id]`; an edited *approved*
+ * review goes back through moderation, which the note below spells out.
+ * The server re-validates everything anyway: rating bounds, body
+ * length, ownership (404), eligibility (403), the one-review-per-product
+ * rule (409) and the rejected-review lock (409).
+ * Moderation state always starts `pending` on create — the client
+ * cannot set it.
  */
-export function ReviewForm({ productSlug }: { productSlug: string }) {
+export function ReviewForm({
+  productSlug,
+  edit,
+}: {
+  productSlug: string;
+  edit?: { id: string; rating: number; title?: string; body: string };
+}) {
   const router = useRouter();
   const [formError, setFormError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
+  const [open, setOpen] = useState(!edit);
 
   const {
     register,
@@ -39,7 +52,9 @@ export function ReviewForm({ productSlug }: { productSlug: string }) {
     formState: { errors, isSubmitting },
   } = useForm<ReviewFormValues, unknown, ReviewFormOutput>({
     resolver: zodResolver(createReviewSchema),
-    defaultValues: { rating: 0, title: "", body: "" },
+    defaultValues: edit
+      ? { rating: edit.rating, title: edit.title ?? "", body: edit.body }
+      : { rating: 0, title: "", body: "" },
   });
 
   // `rating` is coerced server-side, so the field value is `unknown`
@@ -49,9 +64,13 @@ export function ReviewForm({ productSlug }: { productSlug: string }) {
   async function onSubmit(values: ReviewFormOutput) {
     setFormError(null);
     try {
-      await api.post(`/products/${productSlug}/reviews`, values);
+      if (edit) {
+        await api.patch(`/account/reviews/${edit.id}`, values);
+      } else {
+        await api.post(`/products/${productSlug}/reviews`, values);
+      }
       setSubmitted(true);
-      router.refresh(); // viewer state flips to "awaiting moderation"
+      router.refresh(); // viewer state flips (edit: back to "awaiting moderation")
     } catch (error) {
       setFormError(getApiErrorMessage(error));
     }
@@ -65,8 +84,25 @@ export function ReviewForm({ productSlug }: { productSlug: string }) {
       >
         <Check className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         <span>
-          Thanks — your review was submitted and is awaiting moderation. It
-          will appear here once a moderator approves it.
+          {edit
+            ? "Thanks — your updated review is with the moderators again. It replaces the old wording once approved."
+            : "Thanks — your review was submitted and is awaiting moderation. It will appear here once a moderator approves it."}
+        </span>
+      </div>
+    );
+  }
+
+  // Edit mode starts collapsed — the write area already shows the
+  // review's status, this is only the way in.
+  if (edit && !open) {
+    return (
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="button" variant="outline" size="sm" onClick={() => setOpen(true)}>
+          Edit review
+        </Button>
+        <span className="text-xs text-muted-foreground">
+          {edit.rating > 0 ? `${edit.rating} of 5 · ` : ""}editing sends an
+          approved review back through moderation.
         </span>
       </div>
     );
@@ -161,7 +197,7 @@ export function ReviewForm({ productSlug }: { productSlug: string }) {
         {isSubmitting ? (
           <Loader2 className="size-4 animate-spin" data-slot="icon" />
         ) : null}
-        {isSubmitting ? "Submitting…" : "Submit review"}
+        {isSubmitting ? "Submitting…" : edit ? "Save changes" : "Submit review"}
       </Button>
 
       <p className="text-xs text-muted-foreground">

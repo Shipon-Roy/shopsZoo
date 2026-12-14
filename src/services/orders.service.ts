@@ -7,6 +7,7 @@ import { BadRequestError, ConflictError, NotFoundError } from "@/lib/errors/api-
 import { applyCoupon, computeTotals } from "@/lib/orders/pricing";
 import { isCustomerCancellable } from "@/lib/orders/status";
 import { buildPaginationMeta } from "@/lib/utils/pagination";
+import { isDuplicateKeyError } from "@/lib/utils/mongo";
 import { Cart } from "@/models/Cart";
 import { Counter } from "@/models/Counter";
 import {
@@ -31,6 +32,9 @@ import {
   type CouponApplication,
 } from "./coupons.service";
 import { notifyStaff } from "./notifications.service";
+import {
+  recordMovementSafe,
+} from "./inventory.service";
 import { toImageDTO, type ProductImageDTO } from "./products.service";
 import { getShipmentByOrder, type ShipmentView } from "./shipments.service";
 
@@ -281,6 +285,18 @@ export async function placeOrder(
 ): Promise<OrderDetailView> {
   await connectDB();
 
+  // Idempotency (Phase 14, §18): a retry of the same checkout attempt
+  // resolves to the order the first attempt already created. This runs
+  // before any cart work on purpose — the first attempt emptied the
+  // cart, so a replay must never depend on it.
+  if (input.idempotencyKey) {
+    const replayed = await Order.findOne({
+      user: actor.id,
+      idempotencyKey: input.idempotencyKey,
+    }).lean();
+    if (replayed) return toDetail(replayed);
+  }
+
   const cart = await Cart.findOne({ ownerKind: "user", ownerKey: actor.id }).lean();
   if (!cart || cart.items.length === 0) {
     throw new BadRequestError("Your cart is empty");
@@ -467,6 +483,7 @@ export async function placeOrder(
       status: "pending",
       shippingAddress: input.shippingAddress,
       note: input.note,
+      ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
       statusHistory: [
         {
           status: "pending",
@@ -510,7 +527,38 @@ export async function placeOrder(
     if (cartCleared) {
       await Cart.updateOne({ _id: cart._id }, { $set: { items: cart.items } });
     }
+
+    // Lost the duplicate-insert race: a concurrent retry carrying the
+    // same idempotency key created the order first. This attempt's work
+    // is already undone above — answer with the winner's order instead
+    // of surfacing the index violation. Any other duplicate (order
+    // number) still falls through to the caller.
+    if (input.idempotencyKey && isDuplicateKeyError(error)) {
+      const winner = await Order.findOne({
+        user: actor.id,
+        idempotencyKey: input.idempotencyKey,
+      }).lean();
+      if (winner) return toDetail(winner);
+    }
+
     throw error;
+  }
+
+  // Ledger (Phase 14 — §8): one `sale` row per line, written after the
+  // compensation window so a placement that rolled back never leaves a
+  // phantom sale. Best-effort — the order above exists regardless.
+  for (const { item, product, variant } of lines) {
+    await recordMovementSafe({
+      product: product._id.toString(),
+      ...(variant
+        ? { variantId: variant._id.toString(), variantLabel: variant.label }
+        : {}),
+      type: "sale",
+      delta: -item.qty,
+      reason: `Order ${order.orderNumber}`,
+      order: order._id.toString(),
+      orderNumber: order.orderNumber,
+    });
   }
 
   // View building happens after the compensation window: a hydration
@@ -616,6 +664,23 @@ export async function getCustomerOrderByNumber(
   return toDetail(doc);
 }
 
+/**
+ * Any order by its number (Phase 14) — powers the invoice view, where
+ * the *caller* decides who may read: the owning customer (checked by
+ * `getCustomerOrderByNumber` first) or staff holding `orders:view`.
+ * Never use this on a path that has not done one of those checks.
+ */
+export async function getOrderByNumber(
+  orderNumber: string,
+): Promise<OrderDetailView> {
+  await connectDB();
+
+  const doc = await Order.findOne({ orderNumber: orderNumber.toUpperCase() }).lean();
+  if (!doc) throw new NotFoundError("Order");
+
+  return toDetail(doc);
+}
+
 /* ------------------------------------------------------------------ */
 /* Stock compensation (shared by customer + admin cancellation)        */
 /* ------------------------------------------------------------------ */
@@ -629,7 +694,8 @@ export async function getCustomerOrderByNumber(
  * instead of going negative.
  */
 /**
- * Puts back `qty` for every line of an order that is being cancelled.
+ * Puts back `qty` for every line of an order that is being cancelled
+ * or returned, appending one `restock` ledger row per pool (Phase 14).
  *
  * Variant lines restore the option's own pool *and* the product rollup
  * — skipping the option would leave the rollup inflated and the option
@@ -640,7 +706,11 @@ export async function restockOrderItems(
     product: { toString(): string };
     qty: number;
     variantId?: Types.ObjectId;
+    variantLabel?: string;
   }[],
+  context: { reason: string; order?: string; orderNumber?: string } = {
+    reason: "Stock restored",
+  },
 ): Promise<void> {
   for (const item of items) {
     const productId = item.product.toString();
@@ -669,6 +739,24 @@ export async function restockOrderItems(
         { $set: { soldCount: 0 } },
       );
     }
+
+    // The units are back — say so in the ledger (best-effort: the
+    // restock above already happened and must not be rolled back for
+    // an audit row).
+    await recordMovementSafe({
+      product: productId,
+      ...(item.variantId
+        ? {
+            variantId: item.variantId.toString(),
+            ...(item.variantLabel ? { variantLabel: item.variantLabel } : {}),
+          }
+        : {}),
+      type: "restock",
+      delta: item.qty,
+      reason: context.reason,
+      ...(context.order ? { order: context.order } : {}),
+      ...(context.orderNumber ? { orderNumber: context.orderNumber } : {}),
+    });
   }
 }
 
@@ -728,7 +816,11 @@ export async function cancelOrder(
 
   // Restock: reverse the placement decrements (best-effort — the product
   // may have been deleted since, which simply matches nothing).
-  await restockOrderItems(updated.items);
+  await restockOrderItems(updated.items, {
+    reason: `Order ${updated.orderNumber} cancelled by customer`,
+    order: updated._id.toString(),
+    orderNumber: updated.orderNumber,
+  });
 
   await recordActivity({
     actor: actor.id,

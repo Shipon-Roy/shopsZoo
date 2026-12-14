@@ -221,9 +221,18 @@ export async function updateOrderStatus(
     );
   }
 
-  // Cancelling puts the units back (the only transition with side effects).
-  if (to === "cancelled") {
-    await restockOrderItems(updated.items);
+  // Cancelling or returning puts the units back (Phase 14: `returned`
+  // is the delivered → returned staff decision — same stock effect,
+  // different ledger reason).
+  if (to === "cancelled" || to === "returned") {
+    await restockOrderItems(updated.items, {
+      reason:
+        to === "cancelled"
+          ? `Order ${updated.orderNumber} cancelled by staff`
+          : `Order ${updated.orderNumber} returned`,
+      order: updated._id.toString(),
+      orderNumber: updated.orderNumber,
+    });
   }
 
   await recordActivity({
@@ -248,6 +257,20 @@ export async function updateOrderStatus(
         orderId: updated._id.toString(),
         orderNumber: updated.orderNumber,
         by: "staff",
+      },
+    });
+  }
+
+  if (to === "returned") {
+    await notifyStaff({
+      type: "order_returned",
+      title: `Order ${updated.orderNumber} returned`,
+      body: `Marked returned by ${actor.name} — the units are back in stock.`,
+      link: `/dashboard/orders/${updated._id}`,
+      metadata: {
+        orderId: updated._id.toString(),
+        orderNumber: updated.orderNumber,
+        by: actor.name,
       },
     });
   }

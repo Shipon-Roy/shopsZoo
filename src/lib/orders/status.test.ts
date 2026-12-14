@@ -51,12 +51,18 @@ describe("order status transitions", () => {
     }
   });
 
-  it("treats delivered and cancelled as terminal", () => {
-    expect(isTerminalStatus("delivered")).toBe(true);
+  it("treats cancelled and returned as terminal, delivered as returnable", () => {
     expect(isTerminalStatus("cancelled")).toBe(true);
+    expect(isTerminalStatus("returned")).toBe(true);
+    expect(isTerminalStatus("delivered")).toBe(false);
     expect(isTerminalStatus("pending")).toBe(false);
-    expect(nextStatuses("delivered")).toEqual([]);
     expect(nextStatuses("cancelled")).toEqual([]);
+    expect(nextStatuses("returned")).toEqual([]);
+    // Phase 14: the one legal move out of delivered.
+    expect(nextStatuses("delivered")).toEqual(["returned"]);
+    expect(canTransition("delivered", "returned")).toBe(true);
+    expect(canTransition("returned", "delivered")).toBe(false);
+    expect(canTransition("cancelled", "returned")).toBe(false);
   });
 
   it("exposes every legal next state as a known status", () => {

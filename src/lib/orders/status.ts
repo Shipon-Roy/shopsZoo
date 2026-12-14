@@ -7,16 +7,20 @@ import { ORDER_STATUSES, type OrderStatus } from "@/config/constants";
  *
  *   pending ──▶ confirmed ──▶ processing ──▶ shipped ──▶ delivered
  *        └──────────┴─────────────┘   (cancelled from any active state)
+ *                                                 └──▶ returned
  *
- * `delivered` and `cancelled` are terminal.
+ * `delivered`, `cancelled` and `returned` are terminal. A return is a
+ * staff decision on an already-delivered order (Phase 14) — it puts the
+ * units back exactly like a cancellation does.
  */
 export const ORDER_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
   pending: ["confirmed", "cancelled"],
   confirmed: ["processing", "cancelled"],
   processing: ["shipped", "cancelled"],
   shipped: ["delivered"],
-  delivered: [],
+  delivered: ["returned"],
   cancelled: [],
+  returned: [],
 };
 
 /** Legal next states from `from` (empty for terminal states). */

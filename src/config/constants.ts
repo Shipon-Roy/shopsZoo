@@ -70,8 +70,8 @@ export const CART_LIMITS = {
 } as const;
 
 /**
- * Order lifecycle. `pending` is placed-but-unconfirmed; `delivered` and
- * `cancelled` are terminal. Allowed transitions live in
+ * Order lifecycle. `pending` is placed-but-unconfirmed; `delivered`,
+ * `cancelled` and `returned` are terminal. Allowed transitions live in
  * `src/lib/orders/status.ts` so both the API and the UI share one map.
  */
 export const ORDER_STATUSES = [
@@ -81,6 +81,7 @@ export const ORDER_STATUSES = [
   "shipped",
   "delivered",
   "cancelled",
+  "returned",
 ] as const;
 
 export type OrderStatus = (typeof ORDER_STATUSES)[number];

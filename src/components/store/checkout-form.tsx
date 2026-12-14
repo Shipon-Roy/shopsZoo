@@ -64,6 +64,17 @@ export function CheckoutForm({
   const router = useRouter();
   const [formError, setFormError] = useState<string | null>(null);
 
+  /**
+   * Idempotency key (Phase 14, §18): one per mount, reused across
+   * retries — a double-submit or a network blip re-POSTs the same key
+   * and the server answers with the order the first attempt created
+   * instead of decrementing stock twice. Dashes are stripped to fit the
+   * `A-Za-z0-9_-` shape the schema allows.
+   */
+  const [idempotencyKey] = useState(() =>
+    crypto.randomUUID().replace(/-/g, ""),
+  );
+
   /* --- coupon (Phase 11) ------------------------------------------- */
   const [couponInput, setCouponInput] = useState("");
   const [applied, setApplied] = useState<CouponPreview | null>(null);
@@ -163,6 +174,7 @@ export function CheckoutForm({
         {
           shippingAddress: address,
           paymentMethod: "cod",
+          idempotencyKey,
           ...(note ? { note } : {}),
           // The server re-validates the code and recomputes the amount —
           // this is a declared intent, not a number.

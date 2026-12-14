@@ -17,6 +17,7 @@ const STATUS_LABEL: Record<OrderStatus, string> = {
   shipped: "Shipped",
   delivered: "Delivered",
   cancelled: "Cancelled",
+  returned: "Returned",
 };
 
 interface OrderStatusControlProps {
@@ -77,7 +78,7 @@ export function OrderStatusControl({
         <OrderStatusBadge status={status} />
         <span className="flex items-center gap-1 text-xs text-muted-foreground">
           <Lock className="size-3.5" data-slot="icon" />
-          {status === "delivered" || status === "cancelled"
+          {status === "cancelled" || status === "returned"
             ? "This order is finished — no further status changes."
             : "Changing the status needs the orders:update_status permission."}
         </span>

@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
-import { ArrowLeft, Package } from "lucide-react";
+import { ArrowLeft, Package, Printer } from "lucide-react";
 import { Suspense } from "react";
 import { connection } from "next/server";
 import { notFound } from "next/navigation";
@@ -92,9 +92,18 @@ async function OrderDetailSection({ params }: PageProps) {
           </p>
         </div>
 
-        {order.status === "pending" ? (
-          <CancelOrderButton orderId={order.id} orderNumber={order.orderNumber} />
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2 print:hidden">
+          <Link
+            href={`/orders/${order.orderNumber}/invoice`}
+            className="inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm font-medium transition-colors hover:bg-muted"
+          >
+            <Printer className="size-4" data-slot="icon" />
+            Invoice
+          </Link>
+          {order.status === "pending" ? (
+            <CancelOrderButton orderId={order.id} orderNumber={order.orderNumber} />
+          ) : null}
+        </div>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">

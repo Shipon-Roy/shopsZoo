@@ -1,4 +1,4 @@
-import { ArrowLeft, Package } from "lucide-react";
+import { ArrowLeft, Package, Printer } from "lucide-react";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
@@ -92,6 +92,13 @@ async function OrderDetail({ params }: PageProps) {
               {new Date(order.placedAt).toLocaleString("en-GB")}
             </span>
           </div>
+          <Link
+            href={`/orders/${order.orderNumber}/invoice`}
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-primary underline-offset-4 hover:underline"
+          >
+            <Printer className="size-4" data-slot="icon" />
+            Invoice
+          </Link>
         </div>
 
         <div className="mt-3">

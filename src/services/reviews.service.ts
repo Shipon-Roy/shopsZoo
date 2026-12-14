@@ -3,7 +3,11 @@ import { Types } from "mongoose";
 import type { ReviewSort, ReviewStatus } from "@/config/constants";
 import { connectDB } from "@/lib/db";
 import { ConflictError, ForbiddenError, NotFoundError } from "@/lib/errors/api-error";
-import type { CreateReviewInput, ListReviewsQuery } from "@/lib/validations/review.schema";
+import type {
+  CreateReviewInput,
+  ListReviewsQuery,
+  UpdateReviewInput,
+} from "@/lib/validations/review.schema";
 import { isDuplicateKeyError } from "@/lib/utils/mongo";
 import { buildPaginationMeta } from "@/lib/utils/pagination";
 import type { PaginationMeta } from "@/types/api";
@@ -51,6 +55,18 @@ export interface ReviewViewerState {
   canReview: boolean;
   reviewed: boolean;
   existingStatus: ReviewStatus | null;
+  /**
+   * The visitor's own review when one exists (Phase 14) — carries the
+   * content so the write area can offer an inline edit form without a
+   * second fetch.
+   */
+  ownReview?: {
+    id: string;
+    rating: number;
+    title?: string;
+    body: string;
+    status: ReviewStatus;
+  };
 }
 
 /** Maps the public sort keys to a deterministic MongoDB sort. */
@@ -168,6 +184,75 @@ export async function createReview(
 }
 
 /**
+ * Edits the author's own review (Phase 14 — §11).
+ *
+ * Ownership is part of the filter, so another account's id is a 404 —
+ * the same "never confirm existence" rule as the rest of self-service.
+ * Editing an **approved** review sends it back through moderation: it
+ * leaves the public list and `Product.rating` until a moderator
+ * re-approves the new wording (an edit must not smuggle unreviewed
+ * text past the moderator). A **rejected** review cannot be edited at
+ * all — the decision stands; support can help.
+ */
+export async function updateReview(
+  userId: string,
+  reviewId: string,
+  input: UpdateReviewInput,
+): Promise<ReviewView> {
+  await connectDB();
+
+  const existing = await Review.findOne({ _id: reviewId, user: userId }).lean();
+  if (!existing) throw new NotFoundError("Review");
+  if (existing.status === "rejected") {
+    throw new ConflictError(
+      "This review was not published and can no longer be edited — contact support if you believe this is a mistake",
+    );
+  }
+
+  const wasApproved = existing.status === "approved";
+  const set: Record<string, unknown> = {
+    rating: input.rating,
+    body: input.body,
+  };
+  // An absent title keeps the stored one; `""` clears it (the same
+  // convention as every other optional text field here).
+  if (input.title !== undefined) set.title = input.title;
+  if (wasApproved) set.status = "pending";
+
+  const updated = await Review.findOneAndUpdate(
+    // Conditional write: a moderator who rejected the review between
+    // our read and our write wins — the edit then matches nothing.
+    { _id: reviewId, user: userId, status: { $in: ["pending", "approved"] } },
+    { $set: set },
+    { returnDocument: "after" },
+  );
+
+  if (!updated) {
+    const fresh = await Review.findOne({ _id: reviewId, user: userId })
+      .select("status")
+      .lean();
+    if (!fresh) throw new NotFoundError("Review");
+    throw new ConflictError("This review can no longer be edited");
+  }
+
+  if (wasApproved) {
+    // It left the public set — rebuild the rollup from what is left.
+    await recomputeProductRating(existing.product.toString());
+
+    const product = await Product.findById(existing.product).select("name").lean();
+    await notifyStaff({
+      type: "review_pending",
+      title: `Edited review for ${product?.name ?? "a product"} is awaiting moderation`,
+      body: `“${input.body.slice(0, 120)}”`,
+      link: "/dashboard/reviews",
+      metadata: { reviewId, productId: existing.product.toString() },
+    });
+  }
+
+  return toReviewView(updated, await reviewerName(userId));
+}
+
+/**
  * Public list: `approved` reviews of one product, hydrated with the
  * reviewer's display name (never the email).
  */
@@ -217,10 +302,21 @@ export async function getReviewViewerState(
   await connectDB();
 
   const existing = await Review.findOne({ user: userId, product: productId })
-    .select("status")
+    .select("rating title body status")
     .lean();
   if (existing) {
-    return { canReview: false, reviewed: true, existingStatus: existing.status };
+    return {
+      canReview: false,
+      reviewed: true,
+      existingStatus: existing.status,
+      ownReview: {
+        id: existing._id.toString(),
+        rating: existing.rating,
+        ...(existing.title ? { title: existing.title } : {}),
+        body: existing.body,
+        status: existing.status,
+      },
+    };
   }
 
   const received = await hasReceivedProduct(userId, productId);

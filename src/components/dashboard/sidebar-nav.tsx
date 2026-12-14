@@ -2,6 +2,7 @@
 
 import {
   BarChart3,
+  Boxes,
   FolderTree,
   LayoutDashboard,
   Megaphone,
@@ -33,6 +34,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { href: "/dashboard", label: "Overview", module: null, icon: LayoutDashboard },
   { href: "/dashboard/products", label: "Products", module: "products", icon: Package },
+  { href: "/dashboard/inventory", label: "Inventory", module: "products", icon: Boxes },
   { href: "/dashboard/categories", label: "Categories", module: "categories", icon: FolderTree },
   { href: "/dashboard/brands", label: "Brands", module: "brands", icon: Tag },
   { href: "/dashboard/orders", label: "Orders", module: "orders", icon: ShoppingCart },

@@ -32,6 +32,7 @@ import type { PaginationMeta } from "@/types/api";
 
 import { recordActivity } from "./activity-log.service";
 import { purgeProductFromCarts } from "./cart.service";
+import { recordMovementSafe } from "./inventory.service";
 import { recordProductVersion, snapshotOfProduct } from "./product-versions.service";
 import {
   toImageDTO,
@@ -361,6 +362,73 @@ function canonicalVariants(variants: readonly ProductVariant[]): string {
   );
 }
 
+/* ------------------------------------------------------------------ */
+/* Inventory ledger (Phase 14 — §8)                                    */
+/* ------------------------------------------------------------------ */
+
+/** One sellable stock pool: `key === ""` is the single-SKU product pool. */
+interface StockPool {
+  stock: number;
+  label?: string;
+}
+
+/**
+ * The pools a product's stock lives in right now.
+ *
+ * A product with options has *only* option pools — the product-level
+ * rollup is derived from them and logging it too would double count
+ * every sale. A single-SKU product has exactly one pool (`""`).
+ * Conversions (adding/clearing the option list) therefore show up as
+ * pools appearing and disappearing, which is exactly what happened.
+ */
+function snapshotPools(doc: ProductSchemaType): Map<string, StockPool> {
+  const pools = new Map<string, StockPool>();
+  const variants = doc.variants ?? [];
+  if (variants.length > 0) {
+    for (const variant of variants) {
+      pools.set(variant._id.toString(), { stock: variant.stock, label: variant.label });
+    }
+  } else {
+    pools.set("", { stock: doc.stock });
+  }
+  return pools;
+}
+
+/**
+ * Appends one `adjustment` row per pool whose stock actually moved
+ * between `before` and the saved `doc` (best-effort — the edit itself
+ * already committed). Zero deltas, label-only edits and price changes
+ * produce no rows, so the ledger never lies about *why* stock moved.
+ */
+async function recordStockAdjustments(
+  before: Map<string, StockPool>,
+  doc: ProductSchemaType,
+  actor: AuthContext,
+  reason: string,
+): Promise<void> {
+  const after = snapshotPools(doc);
+  const productId = doc._id.toString();
+
+  for (const key of new Set([...before.keys(), ...after.keys()])) {
+    const prev = before.get(key)?.stock ?? 0;
+    const next = after.get(key)?.stock ?? 0;
+    const delta = next - prev;
+    if (delta === 0) continue;
+
+    const label =
+      after.get(key)?.label ?? before.get(key)?.label ?? undefined;
+    await recordMovementSafe({
+      product: productId,
+      ...(key ? { variantId: key, ...(label ? { variantLabel: label } : {}) } : {}),
+      type: "adjustment",
+      delta,
+      stockAfter: next,
+      reason,
+      actor: { id: actor.id, name: actor.name },
+    });
+  }
+}
+
 async function deriveUniqueSlug(name: string): Promise<string> {
   const base = slugify(name);
   let candidate = base;
@@ -463,6 +531,10 @@ export async function createProduct(
 
   const id = doc._id.toString();
 
+  // Ledger (Phase 14): the opening balance — without it the first
+  // `sale` row would have nothing to reconcile against.
+  await recordStockAdjustments(new Map(), doc, actor, "Opening stock");
+
   await recordActivity({
     actor: actor.id,
     actorRole: actor.role,
@@ -498,6 +570,11 @@ export async function updateProduct(
 
   const doc = await Product.findById(id);
   if (!doc) throw new NotFoundError("Product");
+
+  // Phase 14: stock pools as they are *before* this edit — compared
+  // against the saved result after the write, so only pools that
+  // really moved get a ledger row.
+  const poolsBefore = snapshotPools(doc);
 
   if (input.category !== undefined) await assertCategory(input.category);
   if (input.brand !== undefined) await assertBrand(input.brand);
@@ -658,6 +735,18 @@ export async function updateProduct(
       );
     }
     throw error;
+  }
+
+  // Ledger (Phase 14): one row per pool whose stock moved — a manual
+  // single-SKU edit, a per-option edit, or options added/removed with
+  // the list. Label/price/SEO-only edits never reach this branch.
+  if (changedFields.includes("variants") || changedFields.includes("stock")) {
+    await recordStockAdjustments(
+      poolsBefore,
+      doc,
+      actor,
+      changedFields.includes("variants") ? "Variant list edited" : "Manual stock edit",
+    );
   }
 
   await recordActivity({

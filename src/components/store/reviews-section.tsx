@@ -156,7 +156,7 @@ export async function ReviewsSection({
         {viewer.canReview ? (
           <ReviewForm productSlug={product.slug} />
         ) : viewer.reviewed ? (
-          <div className="rounded-lg border bg-card px-4 py-5 text-sm">
+          <div className="space-y-3 rounded-lg border bg-card px-4 py-5 text-sm">
             {viewer.existingStatus === "pending" ? (
               <p className="font-medium">
                 Your review is awaiting moderation.
@@ -171,6 +171,10 @@ export async function ReviewsSection({
                 guidelines.
               </p>
             )}
+            {/* Phase 14: edit your own review (rejected = locked). */}
+            {viewer.ownReview && viewer.existingStatus !== "rejected" ? (
+              <ReviewForm productSlug={product.slug} edit={viewer.ownReview} />
+            ) : null}
           </div>
         ) : user ? (
           <div className="rounded-lg border border-dashed px-4 py-5 text-sm text-muted-foreground">

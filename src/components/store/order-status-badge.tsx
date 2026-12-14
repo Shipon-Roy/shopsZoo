@@ -13,6 +13,7 @@ const LABELS: Record<OrderStatus, string> = {
   shipped: "Shipped",
   delivered: "Delivered",
   cancelled: "Cancelled",
+  returned: "Returned",
 };
 
 const TONES: Record<OrderStatus, string> = {
@@ -22,6 +23,7 @@ const TONES: Record<OrderStatus, string> = {
   shipped: "bg-blue-500/15 text-blue-700 dark:text-blue-400",
   delivered: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
   cancelled: "bg-destructive/15 text-destructive",
+  returned: "bg-rose-500/15 text-rose-700 dark:text-rose-400",
 };
 
 function normalize(status: string): OrderStatus {

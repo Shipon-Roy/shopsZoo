@@ -8,7 +8,7 @@ const COPYRIGHT_YEAR = new Date().getFullYear();
 /** Static storefront footer — no data reads, always part of the shell. */
 export function SiteFooter() {
   return (
-    <footer className="mt-16 border-t bg-muted/40">
+    <footer className="mt-16 border-t bg-muted/40 print:hidden">
       <div className="mx-auto flex max-w-7xl flex-col gap-6 px-4 py-10 sm:flex-row sm:items-start sm:justify-between">
         <div className="space-y-2">
           <p className="text-lg font-extrabold tracking-tight">

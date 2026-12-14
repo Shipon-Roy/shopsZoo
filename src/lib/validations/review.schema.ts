@@ -31,6 +31,15 @@ export const createReviewSchema = z.object({
 
 export type CreateReviewInput = z.infer<typeof createReviewSchema>;
 
+/**
+ * Edit-your-own-review body (Phase 14, §11) — the same fields as
+ * creation: rating bounds and body length are identical, only ownership
+ * and the current moderation state differ (enforced in the service).
+ */
+export const updateReviewSchema = createReviewSchema;
+
+export type UpdateReviewInput = z.infer<typeof updateReviewSchema>;
+
 /** Public review list: `?sort=&page=&limit=`. */
 export const listReviewsQuerySchema = z.object({
   sort: z.enum(REVIEW_SORT_OPTIONS).default("newest"),

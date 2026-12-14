@@ -24,7 +24,7 @@ import { defaultProductQuery, parseProductQuery } from "@/lib/validations/catalo
 
 // This suite may run against a remote test database (Atlas); allow for
 // network latency that the default 5s/10s timeouts don't cover.
-vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 /**
  * Phase 3 integration tests against a real MongoDB instance.

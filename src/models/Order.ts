@@ -90,6 +90,14 @@ export interface OrderSchemaType {
   note?: string;
   statusHistory: OrderStatusEntry[];
   placedAt: Date;
+  /**
+   * Client-supplied idempotency key (Phase 14, §18). A retry of the
+   * same checkout (network blip, double-click) carries the same key and
+   * resolves to *this* order instead of charging stock twice. Absent on
+   * orders placed before Phase 14 and on orders whose client never sent
+   * one — the unique index below is partial, so `null` is not indexed.
+   */
+  idempotencyKey?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -190,6 +198,7 @@ const OrderSchema = new Schema<OrderSchemaType>(
       required: true,
     },
     note: { type: String, trim: true, maxlength: 500 },
+    idempotencyKey: { type: String, trim: true, minlength: 8, maxlength: 64 },
     statusHistory: {
       type: [StatusEntrySchema],
       default: [],
@@ -210,6 +219,14 @@ OrderSchema.index({ status: 1, placedAt: -1 });
 OrderSchema.index({ placedAt: -1 });
 // Order-number search (admin list `?q=`) is covered by the path-level
 // `unique: true` index on `orderNumber` — do not declare it twice.
+//
+// Idempotency (Phase 14): one order per (user, key) — scoped per account
+// so a foreign key can never collide with another customer's order; the
+// partial filter keeps legacy/keyless rows out of the index.
+OrderSchema.index(
+  { user: 1, idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: "string" } } },
+);
 
 export type OrderDoc = OrderSchemaType;
 

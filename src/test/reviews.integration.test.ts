@@ -290,12 +290,20 @@ describe("getReviewViewerState", () => {
       existingStatus: null,
     });
 
-    await createReview(fx.buyerId, fx.gadgetId, INPUT);
+    const review = await createReview(fx.buyerId, fx.gadgetId, INPUT);
 
+    // Phase 14: the viewer state also hands the author their own
+    // content so the edit form can pre-fill from it.
     expect(await getReviewViewerState(fx.buyerId, fx.gadgetId)).toEqual({
       canReview: false,
       reviewed: true,
       existingStatus: "pending",
+      ownReview: {
+        id: review.id,
+        rating: INPUT.rating,
+        body: INPUT.body,
+        status: "pending",
+      },
     });
   });
 

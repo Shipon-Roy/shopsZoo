@@ -4,7 +4,11 @@ import { connectDB } from "@/lib/db";
 import { NotFoundError } from "@/lib/errors/api-error";
 import { buildPaginationMeta } from "@/lib/utils/pagination";
 import type { PaginationMeta } from "@/types/api";
-import { Notification, type NotificationSchemaType } from "@/models/Notification";
+import {
+  Notification,
+  NOTIFICATION_TYPES,
+  type NotificationSchemaType,
+} from "@/models/Notification";
 import { Role } from "@/models/Role";
 import { User } from "@/models/User";
 import type { ListNotificationsQuery } from "@/lib/validations/notification.schema";
@@ -24,12 +28,12 @@ import type { ListNotificationsQuery } from "@/lib/validations/notification.sche
  * learn that it exists).
  */
 
-export type NotificationType =
-  | "order_placed"
-  | "review_pending"
-  | "low_stock"
-  | "order_cancelled"
-  | "delivery_failed";
+/**
+ * The event kinds an inbox row can carry — derived from the model's
+ * enum (Phase 14: one source of truth, so adding a kind can no longer
+ * update the schema and miss this union).
+ */
+export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 
 export interface NotifyStaffInput {
   type: NotificationType;

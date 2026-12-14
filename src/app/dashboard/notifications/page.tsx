@@ -4,6 +4,7 @@ import {
   ShoppingCart,
   Star,
   Truck,
+  Undo2,
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
@@ -39,6 +40,7 @@ const TYPE_ICON: Record<NotificationType, LucideIcon> = {
   review_pending: Star,
   low_stock: AlertTriangle,
   order_cancelled: XCircle,
+  order_returned: Undo2,
   delivery_failed: Truck,
 };
 
@@ -47,6 +49,7 @@ const TYPE_LABEL: Record<NotificationType, string> = {
   review_pending: "Review",
   low_stock: "Stock",
   order_cancelled: "Cancelled",
+  order_returned: "Returned",
   delivery_failed: "Delivery",
 };
 

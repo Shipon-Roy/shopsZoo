@@ -11,11 +11,12 @@ import { Schema, model, models, type InferSchemaType, type Model } from "mongoos
  * order landed, a review awaits moderation, stock ran low, ...) —
  * there is no marketing channel, no email and no push here.
  */
-const NOTIFICATION_TYPES = [
+export const NOTIFICATION_TYPES = [
   "order_placed",
   "review_pending",
   "low_stock",
   "order_cancelled",
+  "order_returned",
   "delivery_failed",
 ] as const;
 
