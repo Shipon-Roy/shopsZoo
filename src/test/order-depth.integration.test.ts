@@ -426,8 +426,13 @@ describe("returned status", () => {
     expect(last).toMatchObject({ status: "returned", byName: "Super Admin" });
 
     // Staff fan-out: the Super Admin plus every `notifications:view`
-    // holder — exactly the two fixture staff accounts.
-    const notes = await Notification.find({ type: "order_returned" }).lean();
+    // holder — exactly the two fixture staff accounts. (Phase 15 also
+    // writes the customer their own `order_returned` row; it is
+    // asserted in account-notifications.integration.)
+    const notes = await Notification.find({
+      type: "order_returned",
+      recipient: { $in: [fx.superAdminId, fx.staffId] },
+    }).lean();
     expect(notes).toHaveLength(2);
     expect(notes.map((note) => note.recipient.toString()).sort()).toEqual(
       [fx.superAdminId, fx.staffId].sort(),

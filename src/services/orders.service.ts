@@ -31,7 +31,7 @@ import {
   validateCouponForOrder,
   type CouponApplication,
 } from "./coupons.service";
-import { notifyStaff } from "./notifications.service";
+import { notifyStaff, notifyUser } from "./notifications.service";
 import {
   recordMovementSafe,
 } from "./inventory.service";
@@ -579,6 +579,21 @@ export async function placeOrder(
     },
   });
 
+  // Phase 15: the customer's own inbox gets the receipt too — a
+  // storefront link (customers have no dashboard). notifyUser never
+  // throws, same contract as notifyStaff above.
+  await notifyUser(order.user.toString(), {
+    type: "order_placed",
+    title: `Order ${order.orderNumber} received`,
+    body: `We've received your order${billed.discount > 0 ? ` (−৳${billed.discount} coupon applied)` : ""} and will confirm it shortly. Payment: cash on delivery.`,
+    link: `/orders/${order.orderNumber}`,
+    metadata: {
+      orderId: order._id.toString(),
+      orderNumber: order.orderNumber,
+      total: billed.total,
+    },
+  });
+
   // Per-product threshold (Phase 13): `$ifNull` keeps rows written
   // before the field existed alerting at the old global default of 5,
   // because a missing path inside `$expr` compares as "not less than".
@@ -839,6 +854,20 @@ export async function cancelOrder(
     title: `Order ${updated.orderNumber} cancelled`,
     body: `${actor.name} cancelled this order before it was confirmed.`,
     link: `/dashboard/orders/${updated._id}`,
+    metadata: {
+      orderId: updated._id.toString(),
+      orderNumber: updated.orderNumber,
+      by: "customer",
+    },
+  });
+
+  // Phase 15: a confirmation row in the customer's own inbox — the
+  // action was theirs, the record is now shared by both sides.
+  await notifyUser(updated.user.toString(), {
+    type: "order_cancelled",
+    title: `Order ${updated.orderNumber} cancelled`,
+    body: `You cancelled this order. Nothing will be shipped and no cash will be collected.`,
+    link: `/orders/${updated.orderNumber}`,
     metadata: {
       orderId: updated._id.toString(),
       orderNumber: updated.orderNumber,

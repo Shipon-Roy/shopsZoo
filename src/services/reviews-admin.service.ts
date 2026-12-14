@@ -15,6 +15,7 @@ import { User } from "@/models/User";
 import type { PaginationMeta } from "@/types/api";
 
 import { recordActivity } from "./activity-log.service";
+import { notifyUser } from "./notifications.service";
 import { recomputeProductRating } from "./reviews.service";
 
 /**
@@ -229,7 +230,7 @@ export async function setReviewStatus(
   await connectDB();
 
   const review = await Review.findById(reviewId)
-    .select("_id status product")
+    .select("_id status product user rating")
     .lean();
   if (!review) throw new NotFoundError("Review");
 
@@ -275,6 +276,34 @@ export async function setReviewStatus(
     metadata: { from, to, note: input.note },
     ...meta,
   });
+
+  // Phase 15: the author hears the verdict in their own inbox — a
+  // storefront link to the product the review belongs to (customers
+  // have no dashboard). Only the publish/reject decisions speak to the
+  // author; intermediate moves are moderation plumbing.
+  if (to === "approved" || to === "rejected") {
+    const product = await Product.findById(review.product)
+      .select("name slug")
+      .lean();
+
+    await notifyUser(review.user.toString(), {
+      type: to === "approved" ? "review_approved" : "review_rejected",
+      title:
+        to === "approved"
+          ? "Your review is live"
+          : "Your review wasn't published",
+      body:
+        to === "approved"
+          ? `Your ${review.rating}-star review for ${product?.name ?? "a product"} is now visible to other shoppers.`
+          : `Your ${review.rating}-star review for ${product?.name ?? "a product"} was rejected by our moderators.`,
+      link: product ? `/products/${product.slug}` : "/account/notifications",
+      metadata: {
+        reviewId,
+        productId: review.product.toString(),
+        status: to,
+      },
+    });
+  }
 
   return getReviewAdmin(reviewId);
 }

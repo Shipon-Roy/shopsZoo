@@ -8,14 +8,22 @@ import { Button } from "@/components/ui/button";
 import { api, getApiErrorMessage } from "@/lib/utils/api-client";
 
 /**
- * "Mark all as read" for the notification inbox.
+ * "Mark all as read" for a notification inbox.
  *
  * POSTs to the read-all endpoint and re-renders the server component —
- * the badge in the sidebar comes from the same request, so it drops in
- * sync with the list. Errors surface next to the button instead of
- * being swallowed.
+ * the badge in the header/sidebar comes from the same request, so it
+ * drops in sync with the list. Errors surface next to the button
+ * instead of being swallowed. `basePath` selects the inbox:
+ * `/notifications` (staff dashboard) or `/account/notifications`
+ * (customer, Phase 15) — both endpoints share one service contract.
  */
-export function MarkAllReadButton({ disabled }: { disabled?: boolean }) {
+export function MarkAllReadButton({
+  disabled,
+  basePath = "/notifications",
+}: {
+  disabled?: boolean;
+  basePath?: string;
+}) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -24,7 +32,7 @@ export function MarkAllReadButton({ disabled }: { disabled?: boolean }) {
     setPending(true);
     setError(null);
     try {
-      await api.post("/notifications/read-all", {});
+      await api.post(`${basePath}/read-all`, {});
       router.refresh();
     } catch (err) {
       setError(getApiErrorMessage(err));
@@ -57,8 +65,15 @@ export function MarkAllReadButton({ disabled }: { disabled?: boolean }) {
 /**
  * Marks a single notification read from its row. Rendered only for
  * unread rows; the API is idempotent, so a double click is harmless.
+ * `basePath` mirrors {@link MarkAllReadButton}.
  */
-export function NotificationReadButton({ id }: { id: string }) {
+export function NotificationReadButton({
+  id,
+  basePath = "/notifications",
+}: {
+  id: string;
+  basePath?: string;
+}) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,7 +82,7 @@ export function NotificationReadButton({ id }: { id: string }) {
     setPending(true);
     setError(null);
     try {
-      await api.post(`/notifications/${id}/read`, {});
+      await api.post(`${basePath}/${id}/read`, {});
       router.refresh();
     } catch (err) {
       setError(getApiErrorMessage(err));

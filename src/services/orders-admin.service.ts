@@ -15,7 +15,7 @@ import type {
 } from "@/lib/validations/order.schema";
 
 import { recordActivity } from "./activity-log.service";
-import { notifyStaff } from "./notifications.service";
+import { notifyStaff, notifyUser, type NotificationType } from "./notifications.service";
 import {
   restockOrderItems,
   toDetail,
@@ -271,6 +271,67 @@ export async function updateOrderStatus(
         orderId: updated._id.toString(),
         orderNumber: updated.orderNumber,
         by: actor.name,
+      },
+    });
+  }
+
+  // Phase 15: every status move also lands in the customer's own
+  // inbox, with a storefront link (customers have no dashboard).
+  // `pending` is only ever a starting state (no legal transition into
+  // it), so the map covers all reachable targets.
+  const CUSTOMER_STATUS: Partial<
+    Record<OrderStatus, { type: NotificationType; title: string; body: string }>
+  > = {
+    confirmed: {
+      type: "order_confirmed",
+      title: "Order confirmed",
+      body: `We've confirmed your order ${updated.orderNumber} and are preparing it.`,
+    },
+    processing: {
+      type: "order_processing",
+      title: "Order being prepared",
+      body: `Your order ${updated.orderNumber} is being packed.`,
+    },
+    shipped: {
+      type: "order_shipped",
+      title: "Order shipped",
+      body: `Your order ${updated.orderNumber} is on its way to you.`,
+    },
+    delivered: {
+      type: "order_delivered",
+      title: "Order delivered",
+      body: `Your order ${updated.orderNumber} was delivered. We hope you enjoy it!`,
+    },
+    cancelled: {
+      type: "order_cancelled",
+      title: "Order cancelled",
+      body: `Your order ${updated.orderNumber} was cancelled${
+        input.note ? `: ${input.note}` : "."
+      } No cash will be collected.`,
+    },
+    returned: {
+      type: "order_returned",
+      title: "Order returned",
+      body: `Your order ${updated.orderNumber} was marked returned${
+        input.note ? `: ${input.note}` : "."
+      } The units are back with us.`,
+    },
+  };
+
+  const customerNote = CUSTOMER_STATUS[to];
+  if (customerNote) {
+    // notifyUser never throws — a notification hiccup must not fail a
+    // committed status change.
+    await notifyUser(updated.user.toString(), {
+      type: customerNote.type,
+      title: customerNote.title,
+      body: customerNote.body,
+      link: `/orders/${updated.orderNumber}`,
+      metadata: {
+        orderId: updated._id.toString(),
+        orderNumber: updated.orderNumber,
+        from,
+        to,
       },
     });
   }

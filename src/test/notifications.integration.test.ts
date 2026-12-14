@@ -516,7 +516,12 @@ describe("event hooks", () => {
 
     const order = await placeOrder(customerActor, orderInput());
 
-    const placed = await Notification.find({ type: "order_placed" }).lean();
+    // Staff fan-out only — the customer's own `order_placed` receipt
+    // (Phase 15) is asserted in account-notifications.integration.
+    const placed = await Notification.find({
+      type: "order_placed",
+      recipient: { $in: [fx.superAdminId, fx.notifModId] },
+    }).lean();
     expect(placed).toHaveLength(2); // super admin + notifications:view mod
     expect(placed.map((row) => String(row.recipient)).sort()).toEqual(
       [fx.superAdminId, fx.notifModId].sort(),
@@ -537,7 +542,13 @@ describe("event hooks", () => {
 
     const order = await placeOrder(customerActor, orderInput());
 
-    expect(await Notification.countDocuments({ type: "order_placed" })).toBe(2);
+    // Staff rows only — Phase 15 also writes the customer a receipt.
+    expect(
+      await Notification.countDocuments({
+        type: "order_placed",
+        recipient: { $in: [fx.superAdminId, fx.notifModId] },
+      }),
+    ).toBe(2);
 
     const lowStock = await Notification.find({ type: "low_stock" }).lean();
     expect(lowStock).toHaveLength(2);

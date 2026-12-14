@@ -1,23 +1,30 @@
 import { Schema, model, models, type InferSchemaType, type Model } from "mongoose";
 
 /**
- * In-app staff notification (Phase 8).
+ * In-app notification (Phase 8 staff fan-out; Phase 15 customer inbox).
  *
  * One document per recipient per event: when `notifyStaff()` fires,
  * every account holding `notifications:view` (plus every Super Admin)
- * gets their own row, so read state is genuinely per-user.
+ * gets their own row; `notifyUser()` writes exactly one row for the
+ * customer the event belongs to. Read state is genuinely per-user.
  *
  * Notifications are only ever written from real server events (an
- * order landed, a review awaits moderation, stock ran low, ...) —
- * there is no marketing channel, no email and no push here.
+ * order landed, a review was moderated, stock ran low, ...) — there is
+ * no marketing channel, no email and no push here.
  */
 export const NOTIFICATION_TYPES = [
   "order_placed",
+  "order_confirmed",
+  "order_processing",
+  "order_shipped",
+  "order_delivered",
   "review_pending",
   "low_stock",
   "order_cancelled",
   "order_returned",
   "delivery_failed",
+  "review_approved",
+  "review_rejected",
 ] as const;
 
 const NotificationSchema = new Schema(

@@ -1,16 +1,7 @@
-import {
-  AlertTriangle,
-  Bell,
-  ShoppingCart,
-  Star,
-  Truck,
-  Undo2,
-  XCircle,
-} from "lucide-react";
+import { Bell } from "lucide-react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
-import type { LucideIcon } from "lucide-react";
 
 import { AccessDenied } from "@/components/dashboard/access-denied";
 import { ListPagination } from "@/components/dashboard/list-pagination";
@@ -21,12 +12,16 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { checkModuleAccess } from "@/lib/auth/guards";
+import {
+  NOTIFICATION_FALLBACK_ICON,
+  NOTIFICATION_ICONS,
+  NOTIFICATION_LABELS,
+} from "@/lib/notification-display";
 import { flattenSearchParams } from "@/lib/utils/query";
 import { parseNotificationsQuery } from "@/lib/validations/notification.schema";
 import {
   listNotifications,
   unreadCount,
-  type NotificationType,
 } from "@/services/notifications.service";
 
 export const metadata = { title: "Notifications" };
@@ -34,24 +29,6 @@ export const metadata = { title: "Notifications" };
 interface PageProps {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }
-
-const TYPE_ICON: Record<NotificationType, LucideIcon> = {
-  order_placed: ShoppingCart,
-  review_pending: Star,
-  low_stock: AlertTriangle,
-  order_cancelled: XCircle,
-  order_returned: Undo2,
-  delivery_failed: Truck,
-};
-
-const TYPE_LABEL: Record<NotificationType, string> = {
-  order_placed: "Order",
-  review_pending: "Review",
-  low_stock: "Stock",
-  order_cancelled: "Cancelled",
-  order_returned: "Returned",
-  delivery_failed: "Delivery",
-};
 
 /**
  * `/dashboard/notifications` — the signed-in staff member's in-app
@@ -144,7 +121,7 @@ async function NotificationInbox({ searchParams }: PageProps) {
           <CardContent className="p-0">
             <ul className="divide-y">
               {items.map((item) => {
-                const Icon = TYPE_ICON[item.type] ?? Bell;
+                const Icon = NOTIFICATION_ICONS[item.type] ?? NOTIFICATION_FALLBACK_ICON;
                 const title = (
                   <span className={item.read ? "font-medium" : "font-semibold"}>
                     {item.title}
@@ -180,7 +157,7 @@ async function NotificationInbox({ searchParams }: PageProps) {
                         ) : (
                           title
                         )}
-                        <Badge variant="secondary">{TYPE_LABEL[item.type] ?? item.type}</Badge>
+                        <Badge variant="secondary">{NOTIFICATION_LABELS[item.type] ?? item.type}</Badge>
                         {!item.read ? (
                           <span className="text-xs font-medium text-primary">Unread</span>
                         ) : null}

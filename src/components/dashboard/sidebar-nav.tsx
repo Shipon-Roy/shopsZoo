@@ -3,6 +3,7 @@
 import {
   BarChart3,
   Boxes,
+  ChartColumn,
   FolderTree,
   LayoutDashboard,
   Megaphone,
@@ -43,6 +44,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/dashboard/shipments", label: "Shipments", module: "courier", icon: Truck },
   { href: "/dashboard/reviews", label: "Reviews", module: "reviews", icon: Star },
   { href: "/dashboard/analytics", label: "Analytics", module: "analytics", icon: BarChart3 },
+  { href: "/dashboard/reports", label: "Reports", module: "analytics", icon: ChartColumn },
   { href: "/dashboard/notifications", label: "Notifications", module: "notifications", icon: Megaphone },
   { href: "/dashboard/moderators", label: "Moderators", module: "moderators", icon: ShieldCheck },
   { href: "/dashboard/activity-logs", label: "Activity", module: "activity_logs", icon: Settings },

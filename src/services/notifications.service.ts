@@ -14,18 +14,21 @@ import { User } from "@/models/User";
 import type { ListNotificationsQuery } from "@/lib/validations/notification.schema";
 
 /**
- * Staff notifications (Phase 8).
+ * Staff + customer notifications (Phases 8 & 15).
  *
- * `notifyStaff()` is the single writer: it fans one event out to every
- * account that may see it (Super Admins and moderators holding
+ * `notifyStaff()` is the single staff writer: it fans one event out to
+ * every account that may see it (Super Admins and moderators holding
  * `notifications:view`), one document per recipient so read state stays
- * per-user. Like `recordActivity()`, it never throws — a notification
- * hiccup must not break the business operation that triggered it.
+ * per-user. `notifyUser()` is the customer-facing twin: exactly one row
+ * for the account the event belongs to. Like `recordActivity()`,
+ * neither throws — a notification hiccup must not break the business
+ * operation that triggered it.
  *
  * Reads are strictly per-owner: `listNotifications`,
  * `markNotificationRead` and `unreadCount` all filter on the viewer's
  * own id, and someone else's row is a 404 (not a 403 — you cannot even
- * learn that it exists).
+ * learn that it exists). The same functions serve the staff dashboard
+ * inbox and the customer `/account/notifications` inbox.
  */
 
 /**
@@ -39,7 +42,11 @@ export interface NotifyStaffInput {
   type: NotificationType;
   title: string;
   body?: string;
-  /** Dashboard path, e.g. `/dashboard/orders/<id>`. */
+  /**
+   * Path the row links to — a dashboard path for staff notifications
+   * (`/dashboard/orders/<id>`), a storefront path for customer ones
+   * (`/orders/<orderNumber>`); customers have no dashboard.
+   */
   link?: string;
   metadata?: Record<string, unknown>;
 }
@@ -129,6 +136,39 @@ export async function notifyStaff(input: NotifyStaffInput): Promise<void> {
   } catch (error) {
     console.error(
       "[notifications] Failed to notify staff:",
+      error instanceof Error ? error.message : error,
+    );
+  }
+}
+
+/**
+ * Writes exactly one notification row for a single customer.
+ *
+ * Fire-and-forget semantics like `notifyStaff`: failures are logged
+ * server-side and never rethrown. The `link` should be a storefront
+ * path (customers have no dashboard) — `/orders/<orderNumber>`,
+ * `/products/<slug>`, ... A row written for a since-deleted account is
+ * harmless: every read is recipient-scoped, so it is simply never seen.
+ */
+export async function notifyUser(
+  userId: string,
+  input: NotifyStaffInput,
+): Promise<void> {
+  try {
+    await connectDB();
+
+    await Notification.create({
+      recipient: userId,
+      type: input.type,
+      title: input.title,
+      ...(input.body ? { body: input.body } : {}),
+      ...(input.link ? { link: input.link } : {}),
+      metadata: input.metadata ?? {},
+      read: false,
+    });
+  } catch (error) {
+    console.error(
+      "[notifications] Failed to notify user:",
       error instanceof Error ? error.message : error,
     );
   }
