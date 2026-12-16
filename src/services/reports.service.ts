@@ -2,6 +2,7 @@ import type { Types } from "mongoose";
 
 import { BadRequestError } from "@/lib/errors/api-error";
 import { connectDB } from "@/lib/db";
+import { CodSettlement } from "@/models/CodSettlement";
 import { Order } from "@/models/Order";
 import { Shipment } from "@/models/Shipment";
 import {
@@ -26,7 +27,10 @@ import {
  *   float sums drift).
  * - The courier report reads *shipments* (booking/delivery facts), the
  *   COD report reads *orders* (money facts) — each number is counted
- *   from the collection that owns it.
+ *   from the collection that owns it. Since Phase 16 the COD report
+ *   additionally reconciles against the real `cod_settlements` rows
+ *   (the `settlements` block), which are read *only* there: no other
+ *   report invents settlement state.
  */
 
 const DAY_MS = 86_400_000;
@@ -102,10 +106,17 @@ function defaultWindow(period: ReportPeriod): { since: Date; until: Date } {
   const until = startOfUtcDay(now);
 
   if (period === "weekly") {
-    // 12 whole weeks including the current one: step back 11 weeks
-    // from the Monday of this week.
-    const monday = new Date(until.getTime() - 11 * 7 * DAY_MS);
-    return { since: monday, until: new Date(until.getTime() + 7 * DAY_MS) };
+    // 12 whole weeks including the current one. Align to the Monday of
+    // THIS week first, then step back 11 weeks — and close the window
+    // at the next Monday. Anchoring to `today - 11 weeks` instead (the
+    // old code) lands on some weekday of last week, so the zero-fill
+    // walk produced 13 buckets on every day except Monday.
+    const daysSinceMonday = (until.getUTCDay() + 6) % 7; // Mon=0 … Sun=6
+    const monday = new Date(until.getTime() - daysSinceMonday * DAY_MS);
+    return {
+      since: new Date(monday.getTime() - 11 * 7 * DAY_MS),
+      until: new Date(monday.getTime() + 7 * DAY_MS),
+    };
   }
 
   if (period === "monthly") {
@@ -526,6 +537,21 @@ export interface CodSettlementReport {
     noSettlement: CodBucket;
   };
   byStatus: CodStatusRow[];
+  /**
+   * Reconciliation against the real `cod_settlements` rows (Phase 16):
+   * buckets counted from the records themselves, plus `unrecorded` —
+   * COD orders that *should* carry a row (still in flight or delivered)
+   * but don't, i.e. the honest gap between classification and record.
+   * `remitted` here means staff confirmed the payout; nothing is ever
+   * counted as remitted without that confirmation.
+   */
+  settlements: {
+    open: CodBucket;
+    collected: CodBucket;
+    remitted: CodBucket;
+    void: CodBucket;
+    unrecorded: CodBucket;
+  };
 }
 
 /**
@@ -533,12 +559,15 @@ export interface CodSettlementReport {
  *
  * Only `cod` exists as a payment method today, so every order is a COD
  * order — the filter stays explicit anyway so the report keeps its
- * meaning when a second method arrives. The three buckets are a
- * *classification over the raw per-status rows*; no money is invented
- * and nothing is marked as already remitted. The actual settlement
- * records (`cod_settlements`, `webhook_events`) land with the real
- * courier provider in Phase 16 — this report is the number that
- * document will reconcile against.
+ * meaning when a second method arrives. The three summary buckets are
+ * a *classification over the raw per-status rows*; no money is invented
+ * and nothing is marked as already remitted.
+ *
+ * The `settlements` block (Phase 16) reconciles that classification
+ * against the real `cod_settlements` records: what the courier has
+ * collected, what staff confirmed as remitted, what was voided — and
+ * `unrecorded`, the orders in flight or delivered that carry no
+ * settlement row at all (a booking whose best-effort insert failed).
  */
 export async function getCodSettlementReport(): Promise<CodSettlementReport> {
   await connectDB();
@@ -573,6 +602,34 @@ export async function getCodSettlementReport(): Promise<CodSettlementReport> {
     bucket.value += row.value;
   }
 
+  // Reconciliation against the real settlement records (Phase 16).
+  const [settlementRows, recordedOrderIds] = await Promise.all([
+    CodSettlement.aggregate<{ _id: string; orders: number; value: number }>([
+      { $group: { _id: "$status", orders: { $sum: 1 }, value: { $sum: "$amount" } } },
+    ]),
+    CodSettlement.distinct("order"),
+  ]);
+
+  const settlementBuckets = new Map(
+    settlementRows.map((row) => [
+      row._id,
+      { orders: row.orders, value: round2(row.value) },
+    ]),
+  );
+  const emptyBucket = (): CodBucket => ({ orders: 0, value: 0 });
+
+  // An order should carry a row from the moment its shipment is
+  // booked until it ends: in flight or delivered. Cancelled/returned
+  // orders need nothing (their hook voids any row), so a missing row
+  // there is not a gap.
+  const gapOrders = await Order.find({
+    paymentMethod: "cod",
+    status: { $in: [...COD_OPEN_STATUSES, "delivered"] },
+    _id: { $nin: recordedOrderIds },
+  })
+    .select("total")
+    .lean();
+
   return {
     generatedAt: new Date(),
     summary: {
@@ -596,5 +653,17 @@ export async function getCodSettlementReport(): Promise<CodSettlementReport> {
       orders: row.orders,
       value: round2(row.value),
     })),
+    settlements: {
+      open: settlementBuckets.get("open") ?? emptyBucket(),
+      collected: settlementBuckets.get("collected") ?? emptyBucket(),
+      remitted: settlementBuckets.get("remitted") ?? emptyBucket(),
+      void: settlementBuckets.get("void") ?? emptyBucket(),
+      unrecorded: {
+        orders: gapOrders.length,
+        value: round2(
+          gapOrders.reduce((sum, order) => sum + order.total, 0),
+        ),
+      },
+    },
   };
 }

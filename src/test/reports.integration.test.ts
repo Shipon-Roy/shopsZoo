@@ -11,6 +11,7 @@ import {
   parseSalesReportQuery,
 } from "@/lib/validations/reports.schema";
 import { Category } from "@/models/Category";
+import { CodSettlement } from "@/models/CodSettlement";
 import { Order } from "@/models/Order";
 import { Product } from "@/models/Product";
 import { Role } from "@/models/Role";
@@ -273,6 +274,7 @@ beforeAll(async () => {
     Category.deleteMany({}),
     Role.deleteMany({}),
     User.deleteMany({}),
+    CodSettlement.deleteMany({}),
   ]);
 
   await Promise.all([Order.init(), Shipment.init(), Product.init()]);
@@ -374,6 +376,9 @@ beforeEach(async () => {
   sessionState.user = null;
   await seedOrders();
   await seedShipments();
+  // Settlement rows are keyed by order — stale rows from a previous
+  // test would otherwise keep counting against freshly seeded orders.
+  await CodSettlement.deleteMany({});
 });
 
 /* ------------------------------------------------------------------ */
@@ -649,6 +654,66 @@ describe("getCodSettlementReport", () => {
 
     expect(bucketOrders).toBe(report.summary.orders);
     expect(bucketValue).toBeCloseTo(report.summary.value, 2);
+  });
+
+  it("reconciles the classification against real settlement records (Phase 16)", async () => {
+    // One record per non-pending seed order: O1 delivered → collected,
+    // O2 processing → open, O3 cancelled → void, O4 shipped → remitted.
+    // O5 (pending, 60) deliberately has NO row — the honest gap.
+    const byNumber = async (orderNumber: string) => {
+      const doc = await Order.findOne({ orderNumber })
+        .select("_id")
+        .lean();
+      return doc!._id;
+    };
+
+    await CodSettlement.create([
+      {
+        order: await byNumber("SZ-R000002"),
+        orderNumber: "SZ-R000002",
+        amount: 90,
+        status: "open",
+      },
+      {
+        order: await byNumber("SZ-R000001"),
+        orderNumber: "SZ-R000001",
+        amount: 130,
+        status: "collected",
+      },
+      {
+        order: await byNumber("SZ-R000003"),
+        orderNumber: "SZ-R000003",
+        amount: 50,
+        status: "void",
+      },
+      {
+        order: await byNumber("SZ-R000004"),
+        orderNumber: "SZ-R000004",
+        amount: 80,
+        status: "remitted",
+      },
+    ]);
+
+    const report = await getCodSettlementReport();
+
+    expect(report.settlements).toEqual({
+      open: { orders: 1, value: 90 },
+      collected: { orders: 1, value: 130 },
+      remitted: { orders: 1, value: 80 },
+      void: { orders: 1, value: 50 },
+      unrecorded: { orders: 1, value: 60 },
+    });
+
+    // With a record for every seed order (including the cancelled one)
+    // the two views must agree: recorded + unrecorded = every COD order.
+    const recorded =
+      report.settlements.open.orders +
+      report.settlements.collected.orders +
+      report.settlements.remitted.orders +
+      report.settlements.void.orders;
+    expect(recorded + report.settlements.unrecorded.orders).toBe(
+      report.summary.orders,
+    );
   });
 });
 

@@ -34,5 +34,5 @@ export interface CourierAdapter {
   /** Books a shipment with the provider. */
   book(input: BookShipmentInput): Promise<BookedShipment>;
   /** Customer-facing tracking URL, when the provider offers one. */
-  trackingUrl?(trackingNumber: string): string;
+  trackingUrl?(trackingNumber: string): string | undefined;
 }

@@ -18,7 +18,10 @@ import { Shipment, type ShipmentSchemaType } from "@/models/Shipment";
 import type { PaginationMeta } from "@/types/api";
 
 import { recordActivity } from "./activity-log.service";
+import { isProviderEnabled } from "./courier-providers.service";
 import { notifyStaff } from "./notifications.service";
+import { settleOnDelivery } from "./settlements.service";
+import { CodSettlement } from "@/models/CodSettlement";
 
 /**
  * Shipment operations (Phase 7).
@@ -130,6 +133,10 @@ export async function bookShipment(
   if (!adapter.isAvailable()) {
     throw new BadRequestError(`Courier "${adapter.id}" is not available`);
   }
+  // Second gate: the staff switch in `courier_providers` (Phase 16).
+  if (!(await isProviderEnabled(adapter.id))) {
+    throw new BadRequestError(`Courier "${adapter.id}" is disabled`);
+  }
 
   const address = [
     order.shippingAddress.addressLine1,
@@ -185,6 +192,44 @@ export async function bookShipment(
     ...meta,
   });
 
+  // Phase 16 — §7: a COD shipment opens a settlement record, so the
+  // cash the courier will collect is tracked from the first moment
+  // instead of inferred later from the order status. Best-effort with
+  // a loud log: the booking above already happened (possibly with an
+  // external provider) and must not roll back — an open gap stays
+  // visible as `unrecorded` in the COD report rather than silent.
+  if (order.paymentMethod === "cod") {
+    try {
+      await CodSettlement.updateOne(
+        { order: orderId },
+        {
+          $setOnInsert: {
+            order: orderId,
+            shipment: shipment._id,
+            orderNumber: order.orderNumber,
+            amount: order.total,
+            status: "open",
+            history: [
+              {
+                status: "open",
+                at: now,
+                by: actor.id,
+                byName: actor.name,
+                note: `Shipment ${booked.trackingNumber} booked`,
+              },
+            ],
+          },
+        },
+        { upsert: true },
+      );
+    } catch (error) {
+      console.error(
+        "[settlements] Failed to open COD settlement:",
+        error instanceof Error ? error.message : error,
+      );
+    }
+  }
+
   return toView(shipment);
 }
 
@@ -212,6 +257,68 @@ export async function getShipmentById(
   if (!doc) throw new NotFoundError("Shipment");
 
   return toView(doc as ShipmentSchemaType);
+}
+
+/* ------------------------------------------------------------------ */
+/* Public tracking (Phase 16 — §7)                                     */
+/* ------------------------------------------------------------------ */
+
+/** Timeline entry as the public sees it: when, never who or why. */
+export interface PublicTrackingEntry {
+  status: string;
+  at: Date;
+}
+
+/**
+ * The public tracking view — deliberately the *minimum* that answers
+ * "where is my package": courier, current status, timeline timestamps
+ * and the two bookend dates.
+ *
+ * Never exposed here, even though the document has them: the shipment
+ * id and order linkage (a tracking number must not become an order
+ * lookup), `byName` (staff display names) and `note` (internal
+ * courier remarks).
+ */
+export interface PublicTrackingView {
+  trackingNumber: string;
+  courier: string;
+  status: string;
+  bookedAt: Date;
+  deliveredAt?: Date;
+  statusHistory: PublicTrackingEntry[];
+}
+
+/**
+ * Resolves a tracking number for the public endpoint — no session, no
+ * permission: possession of the number *is* the credential, exactly
+ * like a courier's own tracking page.
+ *
+ * Exact match on the unique `trackingNumber` index; an unknown number
+ * answers 404 with the same shape as any other missing resource.
+ */
+export async function getPublicTracking(
+  trackingNumber: string,
+): Promise<PublicTrackingView> {
+  await connectDB();
+
+  const doc = await Shipment.findOne({ trackingNumber })
+    .select(
+      "trackingNumber courier status bookedAt deliveredAt statusHistory.status statusHistory.at",
+    )
+    .lean();
+  if (!doc) throw new NotFoundError("Tracking number");
+
+  return {
+    trackingNumber: doc.trackingNumber,
+    courier: doc.courier,
+    status: doc.status,
+    bookedAt: doc.bookedAt,
+    ...(doc.deliveredAt ? { deliveredAt: doc.deliveredAt } : {}),
+    statusHistory: doc.statusHistory.map((entry) => ({
+      status: entry.status,
+      at: entry.at,
+    })),
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -361,6 +468,20 @@ export async function updateShipmentStatus(
   const order = await Order.findById(shipment.order)
     .select("orderNumber")
     .lean();
+
+  // Phase 16 — §7: delivering the shipment collects the COD the
+  // courier now holds. Conditional on `open`, so a webhook that
+  // reported the same delivery first cannot double-collect.
+  if (to === "delivered") {
+    await settleOnDelivery({
+      orderId: shipment.order.toString(),
+      shipmentId,
+      byName: actor.name,
+      by: actor.id,
+      at: now,
+      ...(input.note ? { note: `Delivered: ${input.note}` } : {}),
+    });
+  }
 
   await recordActivity({
     actor: actor.id,

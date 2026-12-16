@@ -47,6 +47,26 @@ export const setShipmentStatusSchema = z.object({
 export type SetShipmentStatusInput = z.infer<typeof setShipmentStatusSchema>;
 
 /**
+ * Path param of the public tracking endpoint (Phase 16 — §7).
+ *
+ * A tracking number is a *lookup key*, never a query: it is compared
+ * by exact string equality against the unique index, so the schema's
+ * only jobs are bounding the length (the model allows 64) and
+ * rejecting control characters. No `SZ-` prefix is required — the
+ * `http` courier stores whatever number its provider issued.
+ */
+export const trackingParamSchema = z.object({
+  trackingNumber: z
+    .string()
+    .trim()
+    .min(1, "Tracking number is required")
+    .max(64, "Tracking number is too long")
+    .regex(/^[\x20-\x7E]+$/, "Invalid tracking number"),
+});
+
+export type TrackingParam = z.infer<typeof trackingParamSchema>;
+
+/**
  * Lenient parse for the dashboard page: bad address-bar values fall
  * back to defaults field-by-field (same contract as the other list
  * pages — a page must never 500 because someone edited the URL).

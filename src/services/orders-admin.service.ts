@@ -16,6 +16,7 @@ import type {
 
 import { recordActivity } from "./activity-log.service";
 import { notifyStaff, notifyUser, type NotificationType } from "./notifications.service";
+import { voidSettlementOnOrderEnd } from "./settlements.service";
 import {
   restockOrderItems,
   toDetail,
@@ -232,6 +233,21 @@ export async function updateOrderStatus(
           : `Order ${updated.orderNumber} returned`,
       order: updated._id.toString(),
       orderNumber: updated.orderNumber,
+    });
+
+    // Phase 16 — §7: the same order end also voids its COD settlement
+    // (nothing left to collect or remit). Best-effort: the order move
+    // above is history; a missed void stays visible in the list for
+    // staff to clear by hand.
+    await voidSettlementOnOrderEnd({
+      orderId: updated._id.toString(),
+      orderNumber: updated.orderNumber,
+      reason:
+        to === "cancelled"
+          ? `Order ${updated.orderNumber} cancelled by staff`
+          : `Order ${updated.orderNumber} returned`,
+      byName: actor.name,
+      by: actor.id,
     });
   }
 

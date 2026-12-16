@@ -6,9 +6,15 @@ import { useRouter } from "next/navigation";
 
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
-import { SHIPMENT_COURIERS } from "@/config/constants";
 import { api, getApiErrorMessage } from "@/lib/utils/api-client";
-import { courierLabel } from "@/components/store/shipment-status-badge";
+
+/** One provider row from `getProviderStates()` (Phase 16). */
+export interface ProviderOption {
+  key: string;
+  label: string;
+  /** `available && enabled` — an unbookable option renders disabled. */
+  bookable: boolean;
+}
 
 /**
  * "Book shipment" action on the order detail page (requires
@@ -16,16 +22,33 @@ import { courierLabel } from "@/components/store/shipment-status-badge";
  *
  * The body only selects the courier: recipient, address and COD amount
  * are read from the order server-side. Server answers (400 unconfirmed
- * / terminal, 409 already booked) are surfaced verbatim.
+ * / terminal / unavailable, 409 already booked) are surfaced verbatim.
+ *
+ * Phase 16: the server resolves each provider's real state — missing
+ * `COURIER_*` credentials or a disabled `courier_providers` row render
+ * the option *disabled with a reason* instead of letting the booking
+ * fail after the click.
  */
-export function ShipmentBookAction({ orderId }: { orderId: string }) {
+export function ShipmentBookAction({
+  orderId,
+  providers,
+}: {
+  orderId: string;
+  providers: ProviderOption[];
+}) {
   const router = useRouter();
-  const [courier, setCourier] = useState<string>(SHIPMENT_COURIERS[0]);
+  const bookable = providers.filter((provider) => provider.bookable);
+  const [courier, setCourier] = useState<string>(
+    bookable[0]?.key ?? providers[0]?.key ?? "",
+  );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const selected = providers.find((provider) => provider.key === courier);
+  const canSubmit = Boolean(selected?.bookable) && !pending;
+
   async function book() {
-    if (pending) return;
+    if (!canSubmit) return;
     setPending(true);
     setError(null);
 
@@ -48,13 +71,14 @@ export function ShipmentBookAction({ orderId }: { orderId: string }) {
           aria-label="Courier"
           className="w-auto"
         >
-          {SHIPMENT_COURIERS.map((id) => (
-            <option key={id} value={id}>
-              {courierLabel(id)}
+          {providers.map((provider) => (
+            <option key={provider.key} value={provider.key} disabled={!provider.bookable}>
+              {provider.label}
+              {provider.bookable ? "" : " (unavailable)"}
             </option>
           ))}
         </NativeSelect>
-        <Button type="button" size="sm" disabled={pending} onClick={() => void book()}>
+        <Button type="button" size="sm" disabled={!canSubmit} onClick={() => void book()}>
           {pending ? (
             <Loader2 className="size-4 animate-spin" data-slot="icon" />
           ) : (
@@ -63,6 +87,13 @@ export function ShipmentBookAction({ orderId }: { orderId: string }) {
           {pending ? "Booking…" : "Book shipment"}
         </Button>
       </div>
+
+      {bookable.length === 0 ? (
+        <p className="text-xs text-muted-foreground">
+          No courier is bookable right now — configure the provider
+          credentials or enable one in the courier settings.
+        </p>
+      ) : null}
 
       {error ? (
         <p role="alert" className="text-xs text-destructive">

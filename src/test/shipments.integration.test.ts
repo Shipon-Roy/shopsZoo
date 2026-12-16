@@ -3,7 +3,7 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 
 import { connectDB } from "@/lib/db";
-import { ApiError, ForbiddenError, UnauthorizedError } from "@/lib/errors/api-error";
+import { ApiError, ForbiddenError, NotFoundError, UnauthorizedError } from "@/lib/errors/api-error";
 import { requirePermission } from "@/lib/auth/guards";
 import {
   bookShipmentSchema,
@@ -22,6 +22,7 @@ import { getCustomerOrderByNumber } from "@/services/orders.service";
 import { getOrderAdmin } from "@/services/orders-admin.service";
 import {
   bookShipment,
+  getPublicTracking,
   getShipmentByOrder,
   listShipments,
   updateShipmentStatus,
@@ -40,7 +41,8 @@ vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
  * including the lost race), the courier state machine (no-op /
  * illegal-jump 400 with `details.allowed`, conditional-update 409,
  * delivered terminal), the queue list, shipment embedding in both
- * order detail views, and the RBAC split (`orders:create_shipment` to
+ * order detail views, the public tracking read (Phase 16 — §7:
+ * session-free, minimal fields), and the RBAC split (`orders:create_shipment` to
  * book, `courier:view` to read, `courier:manage_delivery` to move).
  * Permission probes run through the real `requirePermission()` guard
  * with a mocked session, so the RBAC rules asserted here are the same
@@ -744,5 +746,61 @@ describe("shipment RBAC guards", () => {
     const error = await rejection(requirePermission("courier", "view"));
     expect(error).toBeInstanceOf(UnauthorizedError);
     expect(error.statusCode).toBe(401);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* Public tracking (Phase 16 — §7)                                     */
+/* ------------------------------------------------------------------ */
+
+describe("getPublicTracking", () => {
+  it("answers without a session and exposes only the public fields", async () => {
+    sessionState.user = null; // possession of the number is the credential
+
+    const order = await makeOrder("processing");
+    const view = await book(order.id);
+    await advance(view.id, "delivered");
+
+    const tracking = await getPublicTracking(view.trackingNumber);
+
+    expect(tracking).toMatchObject({
+      trackingNumber: view.trackingNumber,
+      courier: "manual",
+      status: "delivered",
+    });
+    expect(tracking.bookedAt).toBeInstanceOf(Date);
+    expect(tracking.deliveredAt).toBeInstanceOf(Date);
+
+    // Exactly these keys — no order linkage, no shipment id, no staff
+    // names or internal notes anywhere in the response.
+    expect(Object.keys(tracking).sort()).toEqual([
+      "bookedAt",
+      "courier",
+      "deliveredAt",
+      "status",
+      "statusHistory",
+      "trackingNumber",
+    ]);
+    expect(tracking.statusHistory.length).toBeGreaterThan(0);
+    for (const entry of tracking.statusHistory) {
+      expect(Object.keys(entry).sort()).toEqual(["at", "status"]);
+      expect(entry.at).toBeInstanceOf(Date);
+    }
+
+    // The document itself still has the private fields — the view,
+    // not the store, is what withholds them.
+    const stored = await Shipment.findOne({
+      trackingNumber: view.trackingNumber,
+    }).lean();
+    expect(stored?.order.toString()).toBe(order.id);
+    expect(stored?.statusHistory[0].byName).toBe("Super Admin");
+  });
+
+  it("answers 404 for an unknown tracking number", async () => {
+    const error = await rejection(getPublicTracking("SZ-ffffffffffffffff"));
+
+    expect(error).toBeInstanceOf(NotFoundError);
+    expect(error.statusCode).toBe(404);
+    expect(error.message).toContain("Tracking number");
   });
 });

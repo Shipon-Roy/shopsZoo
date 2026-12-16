@@ -4,7 +4,9 @@ import { Suspense } from "react";
 
 import { AccessDenied } from "@/components/dashboard/access-denied";
 import { ListPagination } from "@/components/dashboard/list-pagination";
+import { SettlementsCard } from "@/components/dashboard/settlements-card";
 import { ShipmentStatusControl } from "@/components/dashboard/shipment-status-control";
+import { WebhookEventsCard } from "@/components/dashboard/webhook-events-card";
 import {
   ShipmentStatusBadge,
   courierLabel,
@@ -62,7 +64,8 @@ async function ShipmentList({ searchParams }: PageProps) {
     "manage_delivery",
   );
 
-  const query = parseShipmentsQuery(flattenSearchParams(await searchParams));
+  const rawParams = flattenSearchParams(await searchParams);
+  const query = parseShipmentsQuery(rawParams);
   const { items, meta } = await listShipments(query);
 
   const filterParams: Record<string, string | undefined> = {
@@ -187,6 +190,18 @@ async function ShipmentList({ searchParams }: PageProps) {
         basePath="/dashboard/shipments"
         params={filterParams}
       />
+
+      {/* Phase 16 — §7: the settlement ledger and the raw webhook log
+          live next to the queue they describe. Both are server
+          components fetching their own slices; `settle` is their
+          filter param and never collides with the shipment list's
+          `status`/`q` above. */}
+      <SettlementsCard
+        settle={rawParams.settle ?? "all"}
+        rawParams={rawParams}
+        canManage={canManage}
+      />
+      <WebhookEventsCard />
     </div>
   );
 }

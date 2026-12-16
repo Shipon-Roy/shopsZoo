@@ -127,10 +127,46 @@ export type ShipmentStatus = (typeof SHIPMENT_STATUSES)[number];
 
 /**
  * Courier providers the adapter registry (`src/lib/couriers`) can book
- * with. `manual` (in-house delivery — no external API) is the only
- * implementation today; the enum is the extension point for real
- * providers. Fake integrations are excluded by design.
+ * with. `manual` (in-house delivery — no external API) and `http`
+ * (the generic REST provider configured through `COURIER_*` env) are
+ * the implementations today; the enum is the extension point for
+ * more. Fake integrations are excluded by design — `http` reports
+ * itself unavailable until real credentials exist rather than
+ * pretending to ship.
  */
-export const SHIPMENT_COURIERS = ["manual"] as const;
+export const SHIPMENT_COURIERS = ["manual", "http"] as const;
 
 export type ShipmentCourier = (typeof SHIPMENT_COURIERS)[number];
+
+/**
+ * Outcome recorded on a raw courier webhook event (Phase 16 — §7).
+ * `received` is the claim state while processing runs (and the
+ * crash-recovery state a redelivery retries); `processed` means a
+ * shipment transition was applied; `ignored` and `failed` carry the
+ * reason in the event's `error` field. Legal moves are implicit:
+ * received → processed | ignored | failed.
+ */
+export const WEBHOOK_EVENT_STATUSES = [
+  "received",
+  "processed",
+  "ignored",
+  "failed",
+] as const;
+
+export type WebhookEventStatus = (typeof WEBHOOK_EVENT_STATUSES)[number];
+
+/**
+ * COD settlement lifecycle (Phase 16 — §7): `open` (cash the courier
+ * will collect) → `collected` (courier holds it) → `remitted` (staff
+ * confirmed the payout), with `void` for cancelled/returned orders.
+ * `remitted` and `void` are terminal. Legal moves live in
+ * `src/lib/settlements/status.ts`.
+ */
+export const SETTLEMENT_STATUSES = [
+  "open",
+  "collected",
+  "remitted",
+  "void",
+] as const;
+
+export type SettlementStatus = (typeof SETTLEMENT_STATUSES)[number];

@@ -31,7 +31,36 @@ const envSchema = z
       z.string().url("NEXTAUTH_URL must be a valid URL").optional(),
     ),
 
-    // Courier provider credentials are added in Phase 6 (never here as required).
+    // Courier provider credentials (Phase 16 — §7). Optional by design:
+    // the `http` adapter reports `isAvailable() === false` without them
+    // instead of failing the boot — an unconfigured courier must never
+    // take the whole app down. Empty strings count as "not set".
+    COURIER_API_URL: z.preprocess(
+      (value) => (value === "" || value === undefined ? undefined : value),
+      z.string().url("COURIER_API_URL must be a valid URL").optional(),
+    ),
+    COURIER_API_KEY: z.preprocess(
+      (value) => (value === "" || value === undefined ? undefined : value),
+      z.string().min(1).optional(),
+    ),
+    COURIER_API_SECRET: z.preprocess(
+      (value) => (value === "" || value === undefined ? undefined : value),
+      z.string().min(1).optional(),
+    ),
+    COURIER_WEBHOOK_SECRET: z.preprocess(
+      (value) => (value === "" || value === undefined ? undefined : value),
+      z.string().min(1).optional(),
+    ),
+    /** Optional tracking-page template, e.g. `https://track.example/{trackingNumber}`. */
+    COURIER_TRACKING_URL: z.preprocess(
+      (value) => (value === "" || value === undefined ? undefined : value),
+      z.string().optional(),
+    ),
+    /** Provider preselected in the booking form (must still be registered + available). */
+    COURIER_PROVIDER: z.preprocess(
+      (value) => (value === "" || value === undefined ? undefined : value),
+      z.string().min(1).optional(),
+    ),
   })
   .superRefine((env, ctx) => {
     // In production every secret must be explicitly set and non-default.

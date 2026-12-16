@@ -25,6 +25,7 @@ const TONES: Record<ShipmentStatus, string> = {
 /** Human courier names for display (mirrors `SHIPMENT_COURIERS`). */
 export const COURIER_LABELS: Record<string, string> = {
   manual: "In-house delivery",
+  http: "HTTP courier API",
 };
 
 export function courierLabel(id: string): string {

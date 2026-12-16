@@ -2,6 +2,7 @@ import { SHIPMENT_COURIERS } from "@/config/constants";
 import { BadRequestError } from "@/lib/errors/api-error";
 
 import { manualCourier } from "./manual";
+import { httpCourier } from "./http";
 import type { CourierAdapter } from "./types";
 
 /**
@@ -14,6 +15,7 @@ import type { CourierAdapter } from "./types";
  */
 const ADAPTERS: Record<string, CourierAdapter> = {
   [manualCourier.id]: manualCourier,
+  [httpCourier.id]: httpCourier,
 };
 
 /** Resolves a validated courier id. @throws BadRequestError when unknown. */

@@ -14,6 +14,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import type { ShipmentStatus } from "@/config/constants";
+import { getProviderStates } from "@/services/courier-providers.service";
 import type { ShipmentView } from "@/services/shipments.service";
 
 const BOOKABLE_ORDER_STATUSES = ["confirmed", "processing", "shipped"];
@@ -28,7 +29,7 @@ const BOOKABLE_ORDER_STATUSES = ["confirmed", "processing", "shipped"];
  * already terminal). The API enforces every rule regardless — the UI
  * only renders what the API would accept.
  */
-export function ShipmentPanel({
+export async function ShipmentPanel({
   orderId,
   orderStatus,
   shipment,
@@ -116,7 +117,10 @@ export function ShipmentPanel({
           </p>
         ) : BOOKABLE_ORDER_STATUSES.includes(orderStatus) ? (
           canBook ? (
-            <ShipmentBookAction orderId={orderId} />
+            <ShipmentBookAction
+              orderId={orderId}
+              providers={await getProviderStates()}
+            />
           ) : (
             <p className="text-sm text-muted-foreground">
               Booking a shipment needs the orders:create_shipment
