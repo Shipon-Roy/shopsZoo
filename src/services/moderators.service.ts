@@ -1,4 +1,4 @@
-import type { QueryFilter } from "mongoose";
+import { Types, type QueryFilter } from "mongoose";
 
 import { USER_ROLES } from "@/lib/auth/types";
 import { connectDB } from "@/lib/db";
@@ -92,6 +92,67 @@ export async function listModerators(
     items: items.map(toModeratorSummary),
     meta: buildPaginationMeta(query.page, query.limit, total),
   };
+}
+
+/** One moderator (metadata only), or `null` when the id is unknown / not a moderator. */
+export async function getModerator(
+  moderatorId: string,
+): Promise<ModeratorSummary | null> {
+  if (!Types.ObjectId.isValid(moderatorId)) return null;
+
+  await connectDB();
+
+  const moderatorRole = await Role.findOne({ key: USER_ROLES.MODERATOR })
+    .select("_id")
+    .lean();
+  if (!moderatorRole) return null;
+
+  const user = await User.findOne({ _id: moderatorId, role: moderatorRole._id }).lean();
+  return user ? toModeratorSummary(user) : null;
+}
+
+/**
+ * Permanently deletes a moderator account (Super Admin only at the route).
+ *
+ * Only moderator-role accounts can be removed here — customers and other
+ * Super Admins are never reachable through the moderator endpoints.
+ * Customer-facing order snapshots keep their own denormalised data, so
+ * deleting an operator leaves no broken joins.
+ */
+export async function deleteModerator(
+  moderatorId: string,
+  actor: AuthContext,
+  requestMeta: { ip?: string; userAgent?: string } = {},
+): Promise<{ id: string }> {
+  await connectDB();
+
+  const moderatorRole = await Role.findOne({ key: USER_ROLES.MODERATOR })
+    .select("_id")
+    .lean();
+  if (!moderatorRole) throw new NotFoundError("Moderator");
+
+  const user = await User.findOne({ _id: moderatorId, role: moderatorRole._id });
+  if (!user) throw new NotFoundError("Moderator");
+
+  const id = user._id.toString();
+  const email = user.email;
+  const permissions = [...(user.permissions ?? [])];
+
+  await User.deleteOne({ _id: user._id });
+
+  await recordActivity({
+    actor: actor.id,
+    actorRole: actor.role,
+    action: "deleted",
+    module: "moderators",
+    targetId: id,
+    targetModel: "User",
+    description: `Deleted moderator ${email}`,
+    metadata: { email, permissions },
+    ...requestMeta,
+  });
+
+  return { id };
 }
 
 /**
@@ -210,7 +271,10 @@ export async function updateModerator(
   // Never allow locking the platform out of its last active super admin path:
   // a moderator cannot be promoted or demoted through this endpoint.
   if (input.name !== undefined) user.name = input.name;
-  if (input.phone !== undefined) user.phone = input.phone;
+  if (input.phone !== undefined) {
+    // `""` explicitly clears the stored phone; an absent key leaves it alone.
+    user.phone = input.phone.trim() ? input.phone : undefined;
+  }
   if (input.isBlocked !== undefined) {
     if (input.isBlocked && user._id.toString() === actor.id) {
       throw new ForbiddenError("You cannot block your own account");

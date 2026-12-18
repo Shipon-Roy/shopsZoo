@@ -5,6 +5,7 @@ import { AccountArea } from "@/components/store/account-area";
 import { CartBadge } from "@/components/store/cart-badge";
 import { CategoryNav } from "@/components/store/category-nav";
 import { SearchForm } from "@/components/store/search-form";
+import { SiteBrand } from "@/components/store/site-brand";
 import { APP_NAME } from "@/config/constants";
 
 /**
@@ -22,8 +23,16 @@ export function SiteHeader() {
           href="/"
           className="shrink-0 text-lg font-extrabold tracking-tight sm:text-xl"
         >
-          {APP_NAME}
-          <span className="text-primary">.</span>
+          <Suspense
+            fallback={
+              <>
+                {APP_NAME}
+                <span className="text-primary">.</span>
+              </>
+            }
+          >
+            <SiteBrand />
+          </Suspense>
         </Link>
 
         <SearchForm />

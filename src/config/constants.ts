@@ -2,6 +2,16 @@
 
 export const APP_NAME = "ShopsZoo";
 
+/** Default storefront details used before /dashboard/settings is saved. */
+export const STORE_SETTINGS_DEFAULTS = {
+  storeName: APP_NAME,
+  tagline: "Fashion, electronics, home essentials and more — one catalogue, one checkout.",
+  supportEmail: "",
+  supportPhone: "",
+  address: "",
+  announcement: "",
+} as const;
+
 export const PAGINATION = {
   DEFAULT_PAGE: 1,
   DEFAULT_LIMIT: 12,

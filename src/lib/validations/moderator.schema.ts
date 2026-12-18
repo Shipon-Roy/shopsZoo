@@ -2,7 +2,13 @@ import { z } from "zod";
 
 import { PAGINATION } from "@/config/constants";
 import { getAllPermissionKeys } from "@/lib/permissions";
-import { emailSchema, nameSchema, passwordSchema, phoneSchema } from "./auth.schema";
+import {
+  clearablePhoneSchema,
+  emailSchema,
+  nameSchema,
+  optionalPhoneInputSchema,
+  passwordSchema,
+} from "./auth.schema";
 
 /** Keys must exist in the assignable catalog — nothing else can be granted. */
 export const permissionKeysSchema = z
@@ -23,7 +29,7 @@ export const createModeratorSchema = z.object({
   name: nameSchema,
   email: emailSchema,
   password: passwordSchema,
-  phone: phoneSchema,
+  phone: optionalPhoneInputSchema,
   permissions: permissionKeysSchema,
 });
 
@@ -32,7 +38,7 @@ export type CreateModeratorInput = z.infer<typeof createModeratorSchema>;
 export const updateModeratorSchema = z
   .object({
     name: nameSchema.optional(),
-    phone: phoneSchema,
+    phone: clearablePhoneSchema,
     password: passwordSchema.optional(),
     isBlocked: z.boolean().optional(),
   })

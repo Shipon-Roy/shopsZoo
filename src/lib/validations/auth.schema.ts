@@ -22,6 +22,21 @@ export const phoneSchema = z
   .regex(/^[0-9+\-()\s]{7,20}$/, "Enter a valid phone number")
   .optional();
 
+/**
+ * Phone input for registration / moderator creation: a blank field means
+ * "no phone" (normalised to `undefined`) because the UI labels it optional.
+ */
+export const optionalPhoneInputSchema = z
+  .union([z.literal(""), phoneSchema])
+  .transform((value) => (value === "" ? undefined : value))
+  .optional();
+
+/**
+ * Phone input for partial updates: valid number (change), `""` (clear) or
+ * `undefined` (leave untouched).
+ */
+export const clearablePhoneSchema = z.union([phoneSchema, z.literal("")]);
+
 export const nameSchema = z
   .string()
   .trim()
@@ -32,7 +47,7 @@ export const registerSchema = z.object({
   name: nameSchema,
   email: emailSchema,
   password: passwordSchema,
-  phone: phoneSchema,
+  phone: optionalPhoneInputSchema,
 });
 
 export type RegisterInput = z.infer<typeof registerSchema>;

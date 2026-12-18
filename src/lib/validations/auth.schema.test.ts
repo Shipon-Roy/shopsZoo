@@ -79,6 +79,17 @@ describe("registerSchema", () => {
     expect(result.success).toBe(true);
   });
 
+  it("treats a blank phone as omitted (the form submits an empty input)", () => {
+    const result = registerSchema.safeParse({
+      name: "Rafiq Hasan",
+      email: "rafiq@example.com",
+      password: "Secret123",
+      phone: "",
+    });
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.phone).toBeUndefined();
+  });
+
   it("strips unknown fields instead of persisting them (mass-assignment guard)", () => {
     const result = registerSchema.safeParse({
       name: "Rafiq Hasan",

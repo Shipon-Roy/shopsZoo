@@ -5,7 +5,12 @@ import mongoose from "mongoose";
 import { USER_ROLES } from "@/lib/auth/types";
 import type { AuthContext } from "@/lib/auth/guards";
 import { hasPermission } from "@/lib/permissions";
-import { ConflictError, BadRequestError, ForbiddenError } from "@/lib/errors/api-error";
+import {
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+} from "@/lib/errors/api-error";
 import { connectDB } from "@/lib/db";
 import { ActivityLog } from "@/models/ActivityLog";
 import { Permission } from "@/models/Permission";
@@ -20,8 +25,11 @@ import { ensurePermissionCatalog } from "@/services/permissions.service";
 import { ensureBaseRoles } from "@/services/roles.service";
 import {
   createModerator,
+  deleteModerator,
+  getModerator,
   listModerators,
   setModeratorPermissions,
+  updateModerator,
 } from "@/services/moderators.service";
 
 // Integration tests run against a real database that may be remote (Atlas);
@@ -349,5 +357,71 @@ describe("moderator management", () => {
 
     expect(log).not.toBeNull();
     expect(log!.description).toContain("mod1@example.com");
+  });
+
+  it("finds a moderator by id and returns null for unknown ids", async () => {
+    const found = await getModerator(moderatorId);
+    expect(found?.email).toBe("mod1@example.com");
+    expect(await getModerator("not-an-object-id")).toBeNull();
+    expect(await getModerator(new mongoose.Types.ObjectId().toString())).toBeNull();
+  });
+
+  it("updates profile fields, clears the phone with an empty string and blocks", async () => {
+    const named = await updateModerator(
+      moderatorId,
+      { name: "Moderator One Edited", phone: "01712345678" },
+      superAdminActor,
+    );
+    expect(named.name).toBe("Moderator One Edited");
+    expect(named.phone).toBe("01712345678");
+
+    const cleared = await updateModerator(
+      moderatorId,
+      { phone: "" },
+      superAdminActor,
+    );
+    expect(cleared.phone).toBeUndefined();
+
+    const blocked = await updateModerator(
+      moderatorId,
+      { isBlocked: true },
+      superAdminActor,
+    );
+    expect(blocked.isBlocked).toBe(true);
+
+    const blockedLog = await ActivityLog.findOne({
+      module: "moderators",
+      action: "blocked",
+      targetId: moderatorId,
+    }).lean();
+    expect(blockedLog).not.toBeNull();
+  });
+
+  it("deletes only moderators and records the deletion", async () => {
+    const customer = await User.findOne({
+      email: "customer-lookalike@example.com",
+    }).lean();
+    expect(customer).not.toBeNull();
+
+    await expect(
+      deleteModerator(customer!._id.toString(), superAdminActor),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    expect(await User.findById(customer!._id).lean()).not.toBeNull();
+
+    const deleted = await deleteModerator(moderatorId, superAdminActor);
+    expect(deleted.id).toBe(moderatorId);
+    expect(await User.findById(moderatorId)).toBeNull();
+
+    const log = await ActivityLog.findOne({
+      module: "moderators",
+      action: "deleted",
+      targetId: moderatorId,
+    }).lean();
+    expect(log).not.toBeNull();
+    expect(log!.description).toContain("mod1@example.com");
+
+    await expect(
+      deleteModerator(moderatorId, superAdminActor),
+    ).rejects.toBeInstanceOf(NotFoundError);
   });
 });

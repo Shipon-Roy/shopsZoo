@@ -4,6 +4,7 @@ import { connectDB } from "@/lib/db";
 import { NotFoundError } from "@/lib/errors/api-error";
 import { withApiHandler } from "@/lib/errors/handler";
 import { objectIdSchema } from "@/lib/validations/common";
+import { toImageBytes } from "@/lib/utils/image-bytes";
 import { ProductImage } from "@/models/ProductImage";
 
 interface Ctx {
@@ -39,7 +40,7 @@ export const GET = withApiHandler(async (_req: NextRequest, ctx: Ctx) => {
 
   if (!image) throw new NotFoundError("Image");
 
-  const body = new Uint8Array(image.data);
+  const body = toImageBytes(image.data);
 
   const headers = new Headers({
     "Content-Type": image.contentType,
