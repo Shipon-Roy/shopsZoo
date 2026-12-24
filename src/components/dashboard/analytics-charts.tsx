@@ -16,6 +16,7 @@ import {
   YAxis,
 } from "recharts";
 
+import { CHART_TOOLTIP_PROPS } from "@/components/dashboard/chart-tooltip";
 import {
   Card,
   CardContent,
@@ -113,6 +114,7 @@ export function AnalyticsCharts({ report }: { report: AnalyticsReport }) {
               />
               <YAxis tick={AXIS_TICK} stroke={AXIS_STROKE} width={64} />
               <Tooltip
+                {...CHART_TOOLTIP_PROPS}
                 formatter={(value, name) =>
                   name === "revenue"
                     ? [formatPrice(Number(value)), name]
@@ -167,7 +169,7 @@ export function AnalyticsCharts({ report }: { report: AnalyticsReport }) {
                     />
                   ))}
                 </Pie>
-                <Tooltip />
+                <Tooltip {...CHART_TOOLTIP_PROPS} />
               </PieChart>
             </ChartFrame>
           )}
@@ -193,7 +195,7 @@ export function AnalyticsCharts({ report }: { report: AnalyticsReport }) {
                 minTickGap={28}
               />
               <YAxis tick={AXIS_TICK} stroke={AXIS_STROKE} allowDecimals={false} width={40} />
-              <Tooltip />
+              <Tooltip {...CHART_TOOLTIP_PROPS} />
               <Bar dataKey="count" fill={CUSTOMER_COLOR} name="signups" radius={[3, 3, 0, 0]} />
             </BarChart>
           </ChartFrame>
@@ -235,6 +237,7 @@ export function AnalyticsCharts({ report }: { report: AnalyticsReport }) {
                   width={140}
                 />
                 <Tooltip
+                  {...CHART_TOOLTIP_PROPS}
                   formatter={(value, name) =>
                     name === "revenue"
                       ? [formatPrice(Number(value)), name]

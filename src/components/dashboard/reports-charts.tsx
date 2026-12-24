@@ -16,6 +16,7 @@ import {
   YAxis,
 } from "recharts";
 
+import { CHART_TOOLTIP_PROPS } from "@/components/dashboard/chart-tooltip";
 import {
   Card,
   CardContent,
@@ -110,6 +111,7 @@ export function SalesChart({ report }: { report: SalesReport }) {
               <XAxis dataKey="period" tick={AXIS_TICK} stroke={AXIS_STROKE} minTickGap={24} />
               <YAxis tick={AXIS_TICK} stroke={AXIS_STROKE} width={64} />
               <Tooltip
+                {...CHART_TOOLTIP_PROPS}
                 formatter={(value, name) =>
                   name === "revenue"
                     ? [formatPrice(Number(value)), name]
@@ -174,6 +176,7 @@ export function CategoryRevenueChart({ report }: { report: RevenueByCategoryRepo
                 width={130}
               />
               <Tooltip
+                {...CHART_TOOLTIP_PROPS}
                 formatter={(value, name) =>
                   name === "revenue"
                     ? [formatPrice(Number(value)), name]
@@ -228,7 +231,10 @@ export function CourierPerformanceChart({ report }: { report: CourierPerformance
                   stroke={AXIS_STROKE}
                   width={110}
                 />
-                <Tooltip formatter={(value, name) => [`${value}%`, name]} />
+                <Tooltip
+                  {...CHART_TOOLTIP_PROPS}
+                  formatter={(value, name) => [`${value}%`, name]}
+                />
                 <Bar dataKey="deliveryRate" name="delivery rate" fill="#10b981" radius={[0, 3, 3, 0]} />
               </BarChart>
             </ChartFrame>
@@ -350,7 +356,7 @@ export function CodSettlementCard({ report }: { report: CodSettlementReport }) {
                     />
                   ))}
                 </Pie>
-                <Tooltip />
+                <Tooltip {...CHART_TOOLTIP_PROPS} />
               </PieChart>
             </ResponsiveContainer>
           </div>

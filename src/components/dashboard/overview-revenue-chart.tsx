@@ -10,6 +10,7 @@ import {
   YAxis,
 } from "recharts";
 
+import { CHART_TOOLTIP_PROPS } from "@/components/dashboard/chart-tooltip";
 import { formatPrice } from "@/lib/utils/format";
 import type { AnalyticsDayPoint } from "@/services/analytics.service";
 
@@ -73,6 +74,7 @@ export function OverviewRevenueChart({
             tickFormatter={(value) => formatPrice(Number(value))}
           />
           <Tooltip
+            {...CHART_TOOLTIP_PROPS}
             formatter={(value) => [formatPrice(Number(value)), "Revenue"]}
             labelFormatter={(label) => `Day ${String(label)}`}
           />
