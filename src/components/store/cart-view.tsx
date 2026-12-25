@@ -14,7 +14,6 @@ import {
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { SHIPPING } from "@/config/constants";
 import { api, getApiErrorMessage } from "@/lib/utils/api-client";
 import { formatPrice } from "@/lib/utils/format";
 import type { CartView as CartViewModel } from "@/services/cart.service";
@@ -263,7 +262,7 @@ export function CartView({ cart }: { cart: CartViewModel }) {
 
           {!cart.totals.freeShipping ? (
             <p className="text-xs text-muted-foreground">
-              Add {formatPrice(SHIPPING.FREE_OVER - cart.totals.subtotal)} more to
+              Add {formatPrice(cart.shipping.freeOver - cart.totals.subtotal)} more to
               get free shipping.
             </p>
           ) : (

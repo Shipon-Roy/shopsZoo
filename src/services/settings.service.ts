@@ -3,6 +3,7 @@ import { Types } from "mongoose";
 import type { AuthContext } from "@/lib/auth/guards";
 import { STORE_SETTINGS_DEFAULTS } from "@/config/constants";
 import { connectDB } from "@/lib/db";
+import type { ShippingRule } from "@/lib/orders/pricing";
 import {
   StoreSetting,
   type StoreSettingSchemaType,
@@ -18,8 +19,35 @@ export interface StoreSettingsDTO {
   supportPhone: string;
   address: string;
   announcement: string;
+  /** Flat delivery fee in store currency (0 = free delivery). */
+  shippingFee: number;
+  /** Subtotal at or above which delivery is free (0 = always free). */
+  freeShippingThreshold: number;
+  /** Prefix for new order numbers, e.g. `SZ` → `SZ-000001`. */
+  orderPrefix: string;
+  facebookUrl: string;
+  instagramUrl: string;
+  twitterUrl: string;
+  youtubeUrl: string;
   updatedAt?: Date;
 }
+
+/** Editable scalar fields copied from the update input onto the document. */
+const EDITABLE_FIELDS = [
+  "storeName",
+  "tagline",
+  "supportEmail",
+  "supportPhone",
+  "address",
+  "announcement",
+  "shippingFee",
+  "freeShippingThreshold",
+  "orderPrefix",
+  "facebookUrl",
+  "instagramUrl",
+  "twitterUrl",
+  "youtubeUrl",
+] as const;
 
 function toDTO(doc: StoreSettingSchemaType): StoreSettingsDTO {
   return {
@@ -29,7 +57,26 @@ function toDTO(doc: StoreSettingSchemaType): StoreSettingsDTO {
     supportPhone: doc.supportPhone ?? "",
     address: doc.address ?? "",
     announcement: doc.announcement ?? "",
+    // `??` (not `||`) keeps an explicit 0 = free delivery.
+    shippingFee: doc.shippingFee ?? STORE_SETTINGS_DEFAULTS.shippingFee,
+    freeShippingThreshold:
+      doc.freeShippingThreshold ?? STORE_SETTINGS_DEFAULTS.freeShippingThreshold,
+    orderPrefix: doc.orderPrefix ?? STORE_SETTINGS_DEFAULTS.orderPrefix,
+    facebookUrl: doc.facebookUrl ?? "",
+    instagramUrl: doc.instagramUrl ?? "",
+    twitterUrl: doc.twitterUrl ?? "",
+    youtubeUrl: doc.youtubeUrl ?? "",
     updatedAt: doc.updatedAt,
+  };
+}
+
+/** Shipping rule the pricing helpers expect, derived from the settings row. */
+export function toShippingRule(
+  settings: Pick<StoreSettingsDTO, "shippingFee" | "freeShippingThreshold">,
+): ShippingRule {
+  return {
+    fee: settings.shippingFee,
+    freeOver: settings.freeShippingThreshold,
   };
 }
 
@@ -56,27 +103,16 @@ export async function updateStoreSettings(
   await connectDB();
 
   const changes: Partial<
-    Pick<
-      StoreSettingSchemaType,
-      | "storeName"
-      | "tagline"
-      | "supportEmail"
-      | "supportPhone"
-      | "address"
-      | "announcement"
-    >
+    Pick<StoreSettingSchemaType, (typeof EDITABLE_FIELDS)[number]>
   > = {};
 
-  for (const key of [
-    "storeName",
-    "tagline",
-    "supportEmail",
-    "supportPhone",
-    "address",
-    "announcement",
-  ] as const) {
+  for (const key of EDITABLE_FIELDS) {
     const value = input[key];
-    if (value !== undefined) changes[key] = value;
+    if (value !== undefined) {
+      // Each key's input type matches its schema field; the indexed
+      // assignment needs the cast because the union spans string|number.
+      (changes as Record<string, unknown>)[key] = value;
+    }
   }
 
   const fields = Object.keys(changes);

@@ -4,6 +4,7 @@ import { type OrderStatus } from "@/config/constants";
 import type { AuthContext } from "@/lib/auth/guards";
 import { connectDB } from "@/lib/db";
 import { BadRequestError, ConflictError, NotFoundError } from "@/lib/errors/api-error";
+import { formatOrderNumber } from "@/lib/orders/number";
 import { applyCoupon, computeTotals } from "@/lib/orders/pricing";
 import { isCustomerCancellable } from "@/lib/orders/status";
 import { buildPaginationMeta } from "@/lib/utils/pagination";
@@ -25,6 +26,7 @@ import type {
 } from "@/lib/validations/order.schema";
 
 import { recordActivity } from "./activity-log.service";
+import { getStoreSettings, toShippingRule } from "./settings.service";
 import {
   releaseCoupon,
   reserveCoupon,
@@ -212,7 +214,7 @@ export async function toDetail(
 /* ------------------------------------------------------------------ */
 
 /** Allocates the next `SZ-000123` id with a race-free `$inc`. */
-async function nextOrderNumber(): Promise<string> {
+async function nextOrderNumber(prefix: string): Promise<string> {
   const counter = await Counter.findOneAndUpdate(
     { _id: "order" },
     { $inc: { seq: 1 } },
@@ -220,7 +222,7 @@ async function nextOrderNumber(): Promise<string> {
   );
 
   const seq = counter?.seq ?? 1;
-  return `SZ-${String(seq).padStart(6, "0")}`;
+  return formatOrderNumber(prefix, seq);
 }
 
 /* ------------------------------------------------------------------ */
@@ -345,11 +347,15 @@ export async function placeOrder(
   }
 
   // Totals are computed here — the body's numbers were never trusted.
+  // Shipping comes from /dashboard/settings so the placed order matches
+  // what the cart and checkout preview showed.
+  const settings = await getStoreSettings();
   const totals = computeTotals(
     lines.map(({ item, product, variant }) => ({
       price: variant ? variant.price : product.price,
       qty: item.qty,
     })),
+    toShippingRule(settings),
   );
 
   /* --- coupon: every rule against the live document ---------------- */
@@ -368,7 +374,7 @@ export async function placeOrder(
     ? applyCoupon(totals, application.discountAmount)
     : { discount: 0, total: totals.total };
 
-  const orderNumber = await nextOrderNumber();
+  const orderNumber = await nextOrderNumber(settings.orderPrefix);
 
   // First gallery image per product, snapshotted onto the line.
   const images = await ProductImage.find({ product: { $in: productIds } })

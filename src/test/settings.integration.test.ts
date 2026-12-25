@@ -50,6 +50,11 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  // This suite saves a settings row (incl. shipping/order prefix) that
+  // later sequential suites assume is still at defaults — wipe it.
+  await Promise.all([StoreSetting.deleteMany({}), ActivityLog.deleteMany({})]).catch(
+    () => undefined,
+  );
   await mongoose.disconnect().catch(() => undefined);
   if (mongod) await mongod.stop().catch(() => undefined);
 
@@ -65,6 +70,11 @@ describe("store settings", () => {
     expect(settings.storeName).toBe("ShopsZoo");
     expect(settings.tagline).toContain("Fashion");
     expect(settings.announcement).toBe("");
+    expect(settings.shippingFee).toBe(60);
+    expect(settings.freeShippingThreshold).toBe(5000);
+    expect(settings.orderPrefix).toBe("SZ");
+    expect(settings.facebookUrl).toBe("");
+    expect(settings.youtubeUrl).toBe("");
     expect(settings.updatedAt).toBeUndefined();
     expect(await StoreSetting.countDocuments()).toBe(0);
   });
@@ -107,15 +117,69 @@ describe("store settings", () => {
     expect(updated.supportPhone).toBe("01712345678");
   });
 
+  it("persists checkout, order prefix and social settings", async () => {
+    const updated = await updateStoreSettings(
+      {
+        shippingFee: 120,
+        freeShippingThreshold: 2500,
+        orderPrefix: "ZOO",
+        facebookUrl: "https://facebook.com/zoostore",
+        instagramUrl: "https://instagram.com/zoostore",
+        twitterUrl: "https://x.com/zoostore",
+        youtubeUrl: "https://youtube.com/@zoostore",
+      },
+      superAdminActor,
+    );
+
+    expect(updated.shippingFee).toBe(120);
+    expect(updated.freeShippingThreshold).toBe(2500);
+    expect(updated.orderPrefix).toBe("ZOO");
+    expect(updated.facebookUrl).toBe("https://facebook.com/zoostore");
+    expect(updated.instagramUrl).toBe("https://instagram.com/zoostore");
+    expect(updated.twitterUrl).toBe("https://x.com/zoostore");
+    expect(updated.youtubeUrl).toBe("https://youtube.com/@zoostore");
+
+    const stored = await StoreSetting.findOne({ key: "store" }).lean();
+    expect(stored?.shippingFee).toBe(120);
+    expect(stored?.freeShippingThreshold).toBe(2500);
+    expect(stored?.orderPrefix).toBe("ZOO");
+  });
+
+  it("allows free delivery with zero shipping values", async () => {
+    const updated = await updateStoreSettings(
+      { shippingFee: 0, freeShippingThreshold: 0 },
+      superAdminActor,
+    );
+
+    expect(updated.shippingFee).toBe(0);
+    expect(updated.freeShippingThreshold).toBe(0);
+
+    const fetched = await getStoreSettings();
+    expect(fetched.shippingFee).toBe(0);
+    expect(fetched.freeShippingThreshold).toBe(0);
+  });
+
   it("clears optional fields with empty strings", async () => {
     const updated = await updateStoreSettings(
-      { announcement: "", supportEmail: "", supportPhone: "" },
+      {
+        announcement: "",
+        supportEmail: "",
+        supportPhone: "",
+        facebookUrl: "",
+        instagramUrl: "",
+        twitterUrl: "",
+        youtubeUrl: "",
+      },
       superAdminActor,
     );
 
     expect(updated.announcement).toBe("");
     expect(updated.supportEmail).toBe("");
     expect(updated.supportPhone).toBe("");
+    expect(updated.facebookUrl).toBe("");
+    expect(updated.instagramUrl).toBe("");
+    expect(updated.twitterUrl).toBe("");
+    expect(updated.youtubeUrl).toBe("");
     expect(updated.storeName).toBe("Zoo Store");
 
     const fetched = await getStoreSettings();
@@ -124,6 +188,10 @@ describe("store settings", () => {
       announcement: "",
       supportEmail: "",
       supportPhone: "",
+      facebookUrl: "",
+      instagramUrl: "",
+      twitterUrl: "",
+      youtubeUrl: "",
     });
   });
 });

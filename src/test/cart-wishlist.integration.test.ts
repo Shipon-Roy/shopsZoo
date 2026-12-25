@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 
-import { CART_LIMITS } from "@/config/constants";
+import { CART_LIMITS, STORE_SETTINGS_DEFAULTS } from "@/config/constants";
 import { connectDB } from "@/lib/db";
 import { ApiError, UnauthorizedError } from "@/lib/errors/api-error";
 import { requireAuth } from "@/lib/auth/guards";
@@ -11,6 +11,7 @@ import { Category } from "@/models/Category";
 import { Product } from "@/models/Product";
 import { ProductImage } from "@/models/ProductImage";
 import { Role } from "@/models/Role";
+import { StoreSetting } from "@/models/StoreSetting";
 import { User } from "@/models/User";
 import { WishlistItem } from "@/models/WishlistItem";
 import {
@@ -245,6 +246,33 @@ describe("guest cart", () => {
     expect(view.totals.subtotal).toBe(200);
     expect(view.totalQty).toBe(2);
     expect(view.hasUnavailable).toBe(false);
+  });
+
+  it("prices shipping from the saved store settings rule", async () => {
+    await StoreSetting.create({
+      key: "store",
+      ...STORE_SETTINGS_DEFAULTS,
+      shippingFee: 120,
+      freeShippingThreshold: 1000,
+    });
+
+    try {
+      const context = await guest(GUEST_A, true);
+      const below = await addItem(context, fx.inStockId, 2);
+      expect(below.shipping).toEqual({ fee: 120, freeOver: 1000 });
+      expect(below.totals.subtotal).toBe(200);
+      expect(below.totals.shippingFee).toBe(120);
+      expect(below.totals.total).toBe(320);
+      expect(below.totals.freeShipping).toBe(false);
+
+      const atThreshold = await updateItem(context, below.items[0].id, 10);
+      expect(atThreshold.totals.subtotal).toBe(1000);
+      expect(atThreshold.totals.shippingFee).toBe(0);
+      expect(atThreshold.totals.freeShipping).toBe(true);
+      expect(atThreshold.totals.total).toBe(1000);
+    } finally {
+      await StoreSetting.deleteMany({});
+    }
   });
 
   it("increments an existing line instead of duplicating it", async () => {

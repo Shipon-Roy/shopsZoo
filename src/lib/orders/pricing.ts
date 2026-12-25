@@ -19,9 +19,24 @@ export interface Totals {
   subtotal: number;
   shippingFee: number;
   total: number;
-  /** True when the subtotal reached the free-shipping threshold. */
+  /** True when the subtotal reached the free-shipping threshold (or the fee is 0). */
   freeShipping: boolean;
 }
+
+/**
+ * Shipping rule the pricing functions apply. The dashboard settings store
+ * supplies `fee` (`shippingFee`) and `freeOver` (`freeShippingThreshold`);
+ * the defaults come from `SHIPPING` so a fresh install works unchanged.
+ */
+export interface ShippingRule {
+  fee: number;
+  freeOver: number;
+}
+
+export const DEFAULT_SHIPPING_RULE: ShippingRule = {
+  fee: SHIPPING.FEE,
+  freeOver: SHIPPING.FREE_OVER,
+};
 
 /** Float-safe 2dp rounding (0.1 + 0.2 style drift must not leak). */
 function round2(value: number): number {
@@ -89,9 +104,15 @@ export function applyCoupon(
  * Computes cart/order totals from line items.
  *
  * An empty cart is worth exactly zero — no flat fee appears out of
- * nowhere, because there is nothing to ship.
+ * nowhere, because there is nothing to ship. `shipping` defaults to the
+ * code constants; database-backed callers pass the store settings rule so
+ * a dashboard edit changes the cart, checkout preview and placed orders
+ * together.
  */
-export function computeTotals(lines: PriceLine[]): Totals {
+export function computeTotals(
+  lines: PriceLine[],
+  shipping: ShippingRule = DEFAULT_SHIPPING_RULE,
+): Totals {
   if (lines.length === 0) {
     return { subtotal: 0, shippingFee: 0, total: 0, freeShipping: false };
   }
@@ -99,8 +120,10 @@ export function computeTotals(lines: PriceLine[]): Totals {
   const subtotal = round2(
     lines.reduce((sum, line) => sum + line.price * line.qty, 0),
   );
-  const freeShipping = subtotal >= SHIPPING.FREE_OVER;
-  const shippingFee = freeShipping ? 0 : SHIPPING.FEE;
+  // A zero fee means delivery is free store-wide; `freeShipping` is true
+  // so the cart view never asks the customer to "add more for free shipping".
+  const freeShipping = shipping.fee <= 0 || subtotal >= shipping.freeOver;
+  const shippingFee = freeShipping ? 0 : shipping.fee;
 
   return {
     subtotal,

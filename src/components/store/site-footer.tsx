@@ -5,14 +5,29 @@ import {
   APP_NAME,
   STORE_SETTINGS_DEFAULTS,
 } from "@/config/constants";
+import { isHttpUrl } from "@/lib/utils/url";
 import { getStoreSettings, type StoreSettingsDTO } from "@/services/settings.service";
 
 // Evaluated once at build time — a stable value during prerendering (same
 // convention as the pre-settings footer).
 const COPYRIGHT_YEAR = new Date().getFullYear();
 
+const SOCIAL_LINKS = [
+  { label: "Facebook", key: "facebookUrl" },
+  { label: "Instagram", key: "instagramUrl" },
+  { label: "X", key: "twitterUrl" },
+  { label: "YouTube", key: "youtubeUrl" },
+] as const;
+
 function FooterContent({ settings }: { settings: StoreSettingsDTO }) {
   const storeName = settings.storeName || APP_NAME;
+  const socialLinks: { label: string; href: string }[] = [];
+  for (const { label, key } of SOCIAL_LINKS) {
+    const href = settings[key];
+    if (href.length > 0 && isHttpUrl(href)) {
+      socialLinks.push({ label, href });
+    }
+  }
 
   return (
     <footer className="mt-16 border-t bg-muted/40 print:hidden">
@@ -51,6 +66,22 @@ function FooterContent({ settings }: { settings: StoreSettingsDTO }) {
                 <p className="max-w-sm whitespace-pre-line">{settings.address}</p>
               ) : null}
             </div>
+          ) : null}
+          {socialLinks.length > 0 ? (
+            <ul aria-label="Social media" className="flex flex-wrap gap-2 pt-2">
+              {socialLinks.map((link) => (
+                <li key={link.label}>
+                  <a
+                    href={link.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex rounded-md border px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+                  >
+                    {link.label}
+                  </a>
+                </li>
+              ))}
+            </ul>
           ) : null}
         </div>
 

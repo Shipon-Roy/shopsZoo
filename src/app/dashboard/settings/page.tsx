@@ -48,7 +48,7 @@ async function SettingsContent() {
       <header>
         <h1 className="text-2xl font-bold tracking-tight">Settings</h1>
         <p className="text-sm text-muted-foreground">
-          Store-wide details shown across the storefront.
+          Storefront details, delivery pricing, order numbering and social links.
           {settings.updatedAt
             ? ` Last saved ${new Date(settings.updatedAt).toLocaleString("en-GB")}.`
             : " Still using the default values."}
@@ -57,9 +57,10 @@ async function SettingsContent() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Storefront details</CardTitle>
+          <CardTitle className="text-base">Store configuration</CardTitle>
           <CardDescription>
-            Changes take effect on the next storefront request.
+            Changes take effect on the next storefront request; new checkouts use the
+            saved delivery rule immediately.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -71,6 +72,13 @@ async function SettingsContent() {
               supportPhone: settings.supportPhone,
               address: settings.address,
               announcement: settings.announcement,
+              shippingFee: settings.shippingFee,
+              freeShippingThreshold: settings.freeShippingThreshold,
+              orderPrefix: settings.orderPrefix,
+              facebookUrl: settings.facebookUrl,
+              instagramUrl: settings.instagramUrl,
+              twitterUrl: settings.twitterUrl,
+              youtubeUrl: settings.youtubeUrl,
             }}
             canUpdate={canUpdate}
           />

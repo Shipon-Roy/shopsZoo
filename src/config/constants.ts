@@ -2,7 +2,19 @@
 
 export const APP_NAME = "ShopsZoo";
 
-/** Default storefront details used before /dashboard/settings is saved. */
+/**
+ * Checkout shipping defaults: a flat fee, waived above an order subtotal.
+ *
+ * These values seed `STORE_SETTINGS_DEFAULTS` (editable at
+ * /dashboard/settings); they stay as the fallback whenever no settings row
+ * exists yet and for code paths without a database read.
+ */
+export const SHIPPING = {
+  FEE: 60,
+  FREE_OVER: 5000,
+} as const;
+
+/** Default storefront/checkout details used before /dashboard/settings is saved. */
 export const STORE_SETTINGS_DEFAULTS = {
   storeName: APP_NAME,
   tagline: "Fashion, electronics, home essentials and more — one catalogue, one checkout.",
@@ -10,6 +22,13 @@ export const STORE_SETTINGS_DEFAULTS = {
   supportPhone: "",
   address: "",
   announcement: "",
+  shippingFee: SHIPPING.FEE,
+  freeShippingThreshold: SHIPPING.FREE_OVER,
+  orderPrefix: "SZ",
+  facebookUrl: "",
+  instagramUrl: "",
+  twitterUrl: "",
+  youtubeUrl: "",
 } as const;
 
 export const PAGINATION = {
@@ -60,18 +79,6 @@ export const CURRENCY = {
 
 /** Storefront listing page size (kept below MAX_LIMIT on purpose). */
 export const STOREFRONT_PAGE_SIZE = 12;
-
-/**
- * Checkout shipping (Phase 5): a flat fee, waived above an order subtotal.
- *
- * Phase 6 replaces this with real courier quotes (adapter pattern); the
- * value is centralised here so pricing code and the checkout summary
- * read exactly one source of truth.
- */
-export const SHIPPING = {
-  FEE: 60,
-  FREE_OVER: 5000,
-} as const;
 
 /** Cart line quantity bounds — enforced by schema and by the service. */
 export const CART_LIMITS = {

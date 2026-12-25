@@ -2,12 +2,18 @@ import { CART_LIMITS } from "@/config/constants";
 import { connectDB } from "@/lib/db";
 import { ConflictError, NotFoundError, BadRequestError } from "@/lib/errors/api-error";
 import { loadAuthContext, type AuthContext } from "@/lib/auth/guards";
-import { computeTotals, type Totals } from "@/lib/orders/pricing";
+import {
+  computeTotals,
+  DEFAULT_SHIPPING_RULE,
+  type ShippingRule,
+  type Totals,
+} from "@/lib/orders/pricing";
 import { isDuplicateKeyError } from "@/lib/utils/mongo";
 import { Cart, type CartItemLine, type CartSchemaType } from "@/models/Cart";
 import { Product } from "@/models/Product";
 import { ProductImage } from "@/models/ProductImage";
 import { toImageDTO, type ProductImageDTO } from "@/services/products.service";
+import { getStoreSettings, toShippingRule } from "@/services/settings.service";
 
 /**
  * Shopping cart service (Phase 5).
@@ -72,6 +78,8 @@ export interface CartView {
   /** Units in available lines — drives the header badge. */
   totalQty: number;
   hasUnavailable: boolean;
+  /** Current shipping rule from /dashboard/settings (drives the free-shipping hint). */
+  shipping: ShippingRule;
 }
 
 const EMPTY_VIEW: CartView = {
@@ -79,6 +87,7 @@ const EMPTY_VIEW: CartView = {
   totals: computeTotals([]),
   totalQty: 0,
   hasUnavailable: false,
+  shipping: { ...DEFAULT_SHIPPING_RULE },
 };
 
 /* ------------------------------------------------------------------ */
@@ -257,7 +266,7 @@ async function hydrateCart(cart: {
 }): Promise<CartView> {
   const productIds = cart.items.map((item) => item.product.toString());
 
-  const [products, images] = await Promise.all([
+  const [products, images, settings] = await Promise.all([
     Product.find({ _id: { $in: productIds } })
       .select("name slug price compareAtPrice stock status variants")
       .lean(),
@@ -265,7 +274,9 @@ async function hydrateCart(cart: {
       .select("product alt width height")
       .sort({ product: 1, sortOrder: 1 })
       .lean(),
+    getStoreSettings(),
   ]);
+  const shipping = toShippingRule(settings);
 
   const byId = new Map(products.map((doc) => [doc._id.toString(), doc]));
   const imageByProduct = new Map<string, ProductImageDTO>();
@@ -327,9 +338,10 @@ async function hydrateCart(cart: {
 
   const totals = computeTotals(
     items.filter((item) => item.available).map((item) => ({ price: item.price, qty: item.qty })),
+    shipping,
   );
 
-  return { items, totals, totalQty, hasUnavailable };
+  return { items, totals, totalQty, hasUnavailable, shipping };
 }
 
 /* ------------------------------------------------------------------ */

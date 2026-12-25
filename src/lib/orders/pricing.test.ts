@@ -72,4 +72,33 @@ describe("computeTotals", () => {
     expect(totals.subtotal).toBe(400);
     expect(totals.total).toBe(400 + SHIPPING.FEE);
   });
+
+  it("applies a custom shipping rule from store settings", () => {
+    const below = computeTotals([{ price: 400, qty: 2 }], {
+      fee: 80,
+      freeOver: 1000,
+    });
+    expect(below.subtotal).toBe(800);
+    expect(below.shippingFee).toBe(80);
+    expect(below.total).toBe(880);
+    expect(below.freeShipping).toBe(false);
+
+    const atThreshold = computeTotals([{ price: 500, qty: 2 }], {
+      fee: 80,
+      freeOver: 1000,
+    });
+    expect(atThreshold.freeShipping).toBe(true);
+    expect(atThreshold.shippingFee).toBe(0);
+    expect(atThreshold.total).toBe(1000);
+  });
+
+  it("treats a zero delivery fee as free shipping on every order", () => {
+    const totals = computeTotals([{ price: 10, qty: 1 }], {
+      fee: 0,
+      freeOver: 5000,
+    });
+    expect(totals.shippingFee).toBe(0);
+    expect(totals.freeShipping).toBe(true);
+    expect(totals.total).toBe(10);
+  });
 });

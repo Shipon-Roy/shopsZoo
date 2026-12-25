@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 
-import { SHIPPING } from "@/config/constants";
+import { SHIPPING, STORE_SETTINGS_DEFAULTS } from "@/config/constants";
 import { connectDB } from "@/lib/db";
 import { ApiError } from "@/lib/errors/api-error";
 import type { AuthContext } from "@/lib/auth/guards";
@@ -13,6 +13,7 @@ import { Order } from "@/models/Order";
 import { Product } from "@/models/Product";
 import { ProductImage } from "@/models/ProductImage";
 import { Role } from "@/models/Role";
+import { StoreSetting } from "@/models/StoreSetting";
 import { User } from "@/models/User";
 import { createOrderSchema } from "@/lib/validations/order.schema";
 import {
@@ -275,6 +276,29 @@ describe("placeOrder", () => {
     expect(order.subtotal).toBe(6000);
     expect(order.shippingFee).toBe(0);
     expect(order.total).toBe(6000);
+  });
+
+  it("uses the saved shipping rule and order prefix from store settings", async () => {
+    await StoreSetting.create({
+      key: "store",
+      ...STORE_SETTINGS_DEFAULTS,
+      shippingFee: 150,
+      freeShippingThreshold: 2000,
+      orderPrefix: "ZOO",
+    });
+
+    try {
+      const productId = await makeProduct({ price: 300 });
+      await fillCart([{ product: productId, qty: 2 }]);
+
+      const order = await placeOrder(actor, orderInput());
+      expect(order.orderNumber).toMatch(/^ZOO-\d{6}$/);
+      expect(order.subtotal).toBe(600);
+      expect(order.shippingFee).toBe(150);
+      expect(order.total).toBe(750);
+    } finally {
+      await StoreSetting.deleteMany({});
+    }
   });
 
   it("decrements stock and bumps soldCount exactly once", async () => {

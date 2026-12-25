@@ -19,6 +19,13 @@ export interface StoreSettingSchemaType {
   supportPhone: string;
   address: string;
   announcement: string;
+  shippingFee: number;
+  freeShippingThreshold: number;
+  orderPrefix: string;
+  facebookUrl: string;
+  instagramUrl: string;
+  twitterUrl: string;
+  youtubeUrl: string;
   updatedBy?: Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
@@ -70,6 +77,50 @@ const StoreSettingSchema = new Schema<StoreSettingSchemaType>(
       type: String,
       trim: true,
       maxlength: 200,
+      default: "",
+    },
+    shippingFee: {
+      type: Number,
+      min: 0,
+      max: 100000,
+      default: STORE_SETTINGS_DEFAULTS.shippingFee,
+    },
+    freeShippingThreshold: {
+      type: Number,
+      min: 0,
+      max: 1000000,
+      default: STORE_SETTINGS_DEFAULTS.freeShippingThreshold,
+    },
+    orderPrefix: {
+      type: String,
+      trim: true,
+      uppercase: true,
+      minlength: 2,
+      maxlength: 6,
+      default: STORE_SETTINGS_DEFAULTS.orderPrefix,
+    },
+    facebookUrl: {
+      type: String,
+      trim: true,
+      maxlength: 300,
+      default: "",
+    },
+    instagramUrl: {
+      type: String,
+      trim: true,
+      maxlength: 300,
+      default: "",
+    },
+    twitterUrl: {
+      type: String,
+      trim: true,
+      maxlength: 300,
+      default: "",
+    },
+    youtubeUrl: {
+      type: String,
+      trim: true,
+      maxlength: 300,
       default: "",
     },
     updatedBy: {

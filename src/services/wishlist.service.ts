@@ -6,6 +6,7 @@ import { Product } from "@/models/Product";
 import { ProductImage } from "@/models/ProductImage";
 import { WishlistItem } from "@/models/WishlistItem";
 import { toImageDTO, type ProductImageDTO } from "@/services/products.service";
+import { getStoreSettings, toShippingRule } from "@/services/settings.service";
 
 /**
  * Wishlist service (Phase 5).
@@ -52,7 +53,7 @@ export async function listWishlist(userId: string): Promise<WishlistView> {
 
   const productIds = rows.map((row) => row.product.toString());
 
-  const [products, images] = await Promise.all([
+  const [products, images, settings] = await Promise.all([
     Product.find({ _id: { $in: productIds } })
       .select("name slug price compareAtPrice stock status")
       .lean(),
@@ -60,7 +61,9 @@ export async function listWishlist(userId: string): Promise<WishlistView> {
       .select("product alt width height")
       .sort({ product: 1, sortOrder: 1 })
       .lean(),
+    getStoreSettings(),
   ]);
+  const shipping = toShippingRule(settings);
 
   const byId = new Map(products.map((doc) => [doc._id.toString(), doc]));
   const imageByProduct = new Map<string, ProductImageDTO>();
@@ -97,6 +100,7 @@ export async function listWishlist(userId: string): Promise<WishlistView> {
       items
         .filter((item) => item.available)
         .map((item) => ({ price: item.price, qty: 1 })),
+      shipping,
     ),
   };
 }

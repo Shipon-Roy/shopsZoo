@@ -15,8 +15,68 @@ describe("updateSettingsSchema", () => {
       supportPhone: "",
       address: "",
       announcement: "",
+      facebookUrl: "",
+      instagramUrl: "",
+      twitterUrl: "",
+      youtubeUrl: "",
     });
     expect(result.success).toBe(true);
+  });
+
+  it("accepts checkout, order prefix and social settings", () => {
+    const result = updateSettingsSchema.safeParse({
+      shippingFee: 120,
+      freeShippingThreshold: 2500,
+      orderPrefix: "zoo",
+      facebookUrl: "  https://facebook.com/zoostore  ",
+      instagramUrl: "https://instagram.com/zoostore",
+      twitterUrl: "https://x.com/zoostore",
+      youtubeUrl: "https://youtube.com/@zoostore",
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.orderPrefix).toBe("ZOO");
+      expect(result.data.facebookUrl).toBe("https://facebook.com/zoostore");
+      expect(result.data.shippingFee).toBe(120);
+      expect(result.data.freeShippingThreshold).toBe(2500);
+    }
+  });
+
+  it("allows zero shipping fee and zero free-shipping threshold", () => {
+    const result = updateSettingsSchema.safeParse({
+      shippingFee: 0,
+      freeShippingThreshold: 0,
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it("rejects negative or excessive shipping numbers", () => {
+    expect(updateSettingsSchema.safeParse({ shippingFee: -1 }).success).toBe(false);
+    expect(updateSettingsSchema.safeParse({ shippingFee: 100001 }).success).toBe(false);
+    expect(
+      updateSettingsSchema.safeParse({ freeShippingThreshold: -1 }).success,
+    ).toBe(false);
+    expect(
+      updateSettingsSchema.safeParse({ freeShippingThreshold: 1000001 }).success,
+    ).toBe(false);
+  });
+
+  it("rejects malformed order prefixes", () => {
+    expect(updateSettingsSchema.safeParse({ orderPrefix: "S" }).success).toBe(false);
+    expect(updateSettingsSchema.safeParse({ orderPrefix: "TOOLONG" }).success).toBe(false);
+    expect(updateSettingsSchema.safeParse({ orderPrefix: "SZ!" }).success).toBe(false);
+  });
+
+  it("rejects non-http(s) social links", () => {
+    expect(
+      updateSettingsSchema.safeParse({ facebookUrl: "javascript:alert(1)" }).success,
+    ).toBe(false);
+    expect(
+      updateSettingsSchema.safeParse({ instagramUrl: "instagram.com/store" }).success,
+    ).toBe(false);
+    expect(
+      updateSettingsSchema.safeParse({ twitterUrl: "ftp://example.com/store" }).success,
+    ).toBe(false);
   });
 
   it("rejects an empty update", () => {
