@@ -260,6 +260,8 @@ describe("guest cart", () => {
       const context = await guest(GUEST_A, true);
       const below = await addItem(context, fx.inStockId, 2);
       expect(below.shipping).toEqual({ fee: 120, freeOver: 1000 });
+      expect(below.orderingPaused).toBe(false);
+      expect(below.orderingPausedMessage).toBe("");
       expect(below.totals.subtotal).toBe(200);
       expect(below.totals.shippingFee).toBe(120);
       expect(below.totals.total).toBe(320);
@@ -270,6 +272,37 @@ describe("guest cart", () => {
       expect(atThreshold.totals.shippingFee).toBe(0);
       expect(atThreshold.totals.freeShipping).toBe(true);
       expect(atThreshold.totals.total).toBe(1000);
+    } finally {
+      await StoreSetting.deleteMany({});
+    }
+  });
+
+  it("exposes the ordering pause state and message on the cart view", async () => {
+    const context = await guest(GUEST_A, true);
+    const open = await addItem(context, fx.inStockId, 1);
+    expect(open.orderingPaused).toBe(false);
+    expect(open.orderingPausedMessage).toBe("");
+
+    await StoreSetting.create({
+      key: "store",
+      ...STORE_SETTINGS_DEFAULTS,
+      ordersPaused: true,
+      ordersPausedMessage: "Back after Eid.",
+    });
+
+    try {
+      const paused = await getCart(context);
+      expect(paused.orderingPaused).toBe(true);
+      expect(paused.orderingPausedMessage).toBe("Back after Eid.");
+
+      // A blank saved message falls back to the shared default copy.
+      await StoreSetting.updateOne(
+        { key: "store" },
+        { $set: { ordersPausedMessage: "  " } },
+      );
+      const fallback = await getCart(context);
+      expect(fallback.orderingPaused).toBe(true);
+      expect(fallback.orderingPausedMessage).toContain("not accepting new orders");
     } finally {
       await StoreSetting.deleteMany({});
     }

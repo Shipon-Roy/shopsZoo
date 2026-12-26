@@ -1,6 +1,6 @@
 import { Types } from "mongoose";
 
-import { type OrderStatus } from "@/config/constants";
+import { ORDERS_PAUSED_MESSAGE, type OrderStatus } from "@/config/constants";
 import type { AuthContext } from "@/lib/auth/guards";
 import { connectDB } from "@/lib/db";
 import { BadRequestError, ConflictError, NotFoundError } from "@/lib/errors/api-error";
@@ -299,6 +299,16 @@ export async function placeOrder(
     if (replayed) return toDetail(replayed);
   }
 
+  // Store-wide ordering switch (Settings → Checkout & orders). Checked
+  // after the idempotency replay so a retry of an order placed before the
+  // pause still resolves to that existing order.
+  const settings = await getStoreSettings();
+  if (settings.ordersPaused) {
+    throw new BadRequestError(
+      settings.ordersPausedMessage || ORDERS_PAUSED_MESSAGE,
+    );
+  }
+
   const cart = await Cart.findOne({ ownerKind: "user", ownerKey: actor.id }).lean();
   if (!cart || cart.items.length === 0) {
     throw new BadRequestError("Your cart is empty");
@@ -349,7 +359,6 @@ export async function placeOrder(
   // Totals are computed here — the body's numbers were never trusted.
   // Shipping comes from /dashboard/settings so the placed order matches
   // what the cart and checkout preview showed.
-  const settings = await getStoreSettings();
   const totals = computeTotals(
     lines.map(({ item, product, variant }) => ({
       price: variant ? variant.price : product.price,

@@ -46,10 +46,10 @@ const orderPrefixField = z
  *
  * Every field is optional so a PATCH can save one field at a time, but at
  * least one must be present. Blank strings explicitly clear optional text
- * (`tagline`, `supportEmail`, `supportPhone`, `address`, `announcement`
- * and the social links); `storeName` and `orderPrefix` stay required
- * shapes, and shipping numbers may be 0 (free delivery / free on every
- * order).
+ * (`tagline`, `supportEmail`, `supportPhone`, `address`, `announcement`,
+ * `ordersPausedMessage` and the social links); `storeName` and
+ * `orderPrefix` stay required shapes, and shipping numbers may be 0
+ * (free delivery / free on every order).
  */
 export const updateSettingsSchema = z
   .object({
@@ -66,6 +66,11 @@ export const updateSettingsSchema = z
     shippingFee: shippingFeeField,
     freeShippingThreshold: freeShippingThresholdField,
     orderPrefix: orderPrefixField,
+    ordersPaused: z.boolean(),
+    ordersPausedMessage: z
+      .string()
+      .trim()
+      .max(200, "Pause message is too long"),
     facebookUrl: socialUrlField,
     instagramUrl: socialUrlField,
     twitterUrl: socialUrlField,

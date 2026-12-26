@@ -165,6 +165,7 @@ export function CheckoutForm({
   const canOrder = billable.length > 0;
 
   async function onSubmit(values: CheckoutFormOutput) {
+    if (cart.orderingPaused) return;
     setFormError(null);
 
     try {
@@ -403,6 +404,15 @@ export function CheckoutForm({
       <aside className="h-fit space-y-4 rounded-lg border p-4 lg:sticky lg:top-24">
         <h2 className="text-base font-semibold">Your order</h2>
 
+        {cart.orderingPaused ? (
+          <p
+            role="alert"
+            className="rounded-md border border-amber-600/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400"
+          >
+            {cart.orderingPausedMessage}
+          </p>
+        ) : null}
+
         <ul className="space-y-3">
           {billable.map((line) => (
             <li key={line.id} className="flex items-start justify-between gap-3 text-sm">
@@ -517,7 +527,12 @@ export function CheckoutForm({
           </p>
         ) : null}
 
-        <Button type="submit" size="lg" className="w-full" disabled={isSubmitting || !canOrder}>
+        <Button
+          type="submit"
+          size="lg"
+          className="w-full"
+          disabled={isSubmitting || !canOrder || cart.orderingPaused}
+        >
           {isSubmitting ? (
             <Loader2 className="size-4 animate-spin" data-slot="icon" />
           ) : (

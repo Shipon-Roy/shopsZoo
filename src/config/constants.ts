@@ -14,6 +14,10 @@ export const SHIPPING = {
   FREE_OVER: 5000,
 } as const;
 
+/** Shown/enforced when ordering is paused and no custom message is saved. */
+export const ORDERS_PAUSED_MESSAGE =
+  "We are not accepting new orders right now. Please check back soon.";
+
 /** Default storefront/checkout details used before /dashboard/settings is saved. */
 export const STORE_SETTINGS_DEFAULTS = {
   storeName: APP_NAME,
@@ -25,6 +29,8 @@ export const STORE_SETTINGS_DEFAULTS = {
   shippingFee: SHIPPING.FEE,
   freeShippingThreshold: SHIPPING.FREE_OVER,
   orderPrefix: "SZ",
+  ordersPaused: false,
+  ordersPausedMessage: "",
   facebookUrl: "",
   instagramUrl: "",
   twitterUrl: "",

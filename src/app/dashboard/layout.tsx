@@ -83,10 +83,14 @@ async function DashboardShell({ children }: { children: ReactNode }) {
         </div>
 
         <div className="border-t px-3 py-3">
-          <div className="mb-2 px-2">
+          <Link
+            href="/dashboard/account"
+            className="mb-2 block rounded-md px-2 py-1.5 transition-colors hover:bg-muted"
+            title="Open my account"
+          >
             <p className="truncate text-sm font-medium">{user.name}</p>
             <p className="truncate text-xs text-muted-foreground">{user.email}</p>
-          </div>
+          </Link>
           <p className="mb-1.5 px-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
             Theme
           </p>

@@ -82,6 +82,16 @@ export function CartView({ cart }: { cart: CartViewModel }) {
         </div>
       ) : null}
 
+      {cart.orderingPaused ? (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-md border border-amber-600/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400"
+        >
+          <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <span>{cart.orderingPausedMessage}</span>
+        </div>
+      ) : null}
+
       {cart.hasUnavailable ? (
         <div
           role="status"
@@ -271,9 +281,15 @@ export function CartView({ cart }: { cart: CartViewModel }) {
             </p>
           )}
 
-          <Button asChild size="lg" className="w-full">
-            <Link href="/checkout">Proceed to checkout</Link>
-          </Button>
+          {cart.orderingPaused ? (
+            <Button size="lg" className="w-full" disabled>
+              Checkout paused
+            </Button>
+          ) : (
+            <Button asChild size="lg" className="w-full">
+              <Link href="/checkout">Proceed to checkout</Link>
+            </Button>
+          )}
           <Button asChild variant="ghost" className="w-full">
             <Link href="/products">Continue shopping</Link>
           </Button>

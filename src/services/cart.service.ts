@@ -1,4 +1,4 @@
-import { CART_LIMITS } from "@/config/constants";
+import { CART_LIMITS, ORDERS_PAUSED_MESSAGE } from "@/config/constants";
 import { connectDB } from "@/lib/db";
 import { ConflictError, NotFoundError, BadRequestError } from "@/lib/errors/api-error";
 import { loadAuthContext, type AuthContext } from "@/lib/auth/guards";
@@ -80,6 +80,10 @@ export interface CartView {
   hasUnavailable: boolean;
   /** Current shipping rule from /dashboard/settings (drives the free-shipping hint). */
   shipping: ShippingRule;
+  /** True while /dashboard/settings has new orders paused. */
+  orderingPaused: boolean;
+  /** Effective notice shown in cart/checkout when paused ("" when open). */
+  orderingPausedMessage: string;
 }
 
 const EMPTY_VIEW: CartView = {
@@ -88,6 +92,8 @@ const EMPTY_VIEW: CartView = {
   totalQty: 0,
   hasUnavailable: false,
   shipping: { ...DEFAULT_SHIPPING_RULE },
+  orderingPaused: false,
+  orderingPausedMessage: "",
 };
 
 /* ------------------------------------------------------------------ */
@@ -341,7 +347,17 @@ async function hydrateCart(cart: {
     shipping,
   );
 
-  return { items, totals, totalQty, hasUnavailable, shipping };
+  return {
+    items,
+    totals,
+    totalQty,
+    hasUnavailable,
+    shipping,
+    orderingPaused: settings.ordersPaused,
+    orderingPausedMessage: settings.ordersPaused
+      ? settings.ordersPausedMessage || ORDERS_PAUSED_MESSAGE
+      : "",
+  };
 }
 
 /* ------------------------------------------------------------------ */

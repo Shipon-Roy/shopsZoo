@@ -10,6 +10,7 @@ import { ZodError, z } from "zod";
 import { Field } from "@/components/dashboard/field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import { isHttpUrl } from "@/lib/utils/url";
 import { updateSettingsSchema } from "@/lib/validations/settings.schema";
@@ -57,6 +58,8 @@ const settingsFormSchema = z.object({
     .trim()
     .regex(/^[A-Za-z0-9]{2,6}$/, "Order prefix must be 2–6 letters or numbers")
     .transform((value) => value.toUpperCase()),
+  ordersPaused: z.enum(["open", "paused"]),
+  ordersPausedMessage: z.string().trim().max(200, "Pause message is too long"),
   facebookUrl: z
     .string()
     .trim()
@@ -99,6 +102,8 @@ interface SettingsFormProps {
     shippingFee: number;
     freeShippingThreshold: number;
     orderPrefix: string;
+    ordersPaused: boolean;
+    ordersPausedMessage: string;
     facebookUrl: string;
     instagramUrl: string;
     twitterUrl: string;
@@ -112,8 +117,9 @@ interface SettingsFormProps {
  * Store settings editor. Every field is real: `storeName` brands the
  * storefront header/footer, `announcement` renders above the header,
  * `tagline` and the contact fields render in the footer, the shipping
- * rule prices the cart/checkout/orders, `orderPrefix` numbers new orders
- * and the social URLs add footer links.
+ * rule prices the cart/checkout/orders, `orderPrefix` numbers new orders,
+ * `ordersPaused` blocks placement (with an optional custom message shown
+ * in the cart/checkout) and the social URLs add footer links.
  */
 export function SettingsForm({ initial, canUpdate }: SettingsFormProps) {
   const router = useRouter();
@@ -127,7 +133,10 @@ export function SettingsForm({ initial, canUpdate }: SettingsFormProps) {
     formState: { errors, isSubmitting },
   } = useForm<SettingsFormValues, unknown, SettingsFormOutput>({
     resolver: zodResolver(settingsFormSchema),
-    defaultValues: initial,
+    defaultValues: {
+      ...initial,
+      ordersPaused: initial.ordersPaused ? "paused" : "open",
+    },
   });
 
   function applyServerErrors(error: unknown) {
@@ -145,7 +154,10 @@ export function SettingsForm({ initial, canUpdate }: SettingsFormProps) {
     setNotice(null);
 
     try {
-      const payload = updateSettingsSchema.parse(values);
+      const payload = updateSettingsSchema.parse({
+        ...values,
+        ordersPaused: values.ordersPaused === "paused",
+      });
       await api.patch("/admin/settings", payload);
       setNotice("Settings saved.");
       router.refresh();
@@ -360,6 +372,42 @@ export function SettingsForm({ initial, canUpdate }: SettingsFormProps) {
               className="uppercase"
               aria-invalid={errors.orderPrefix ? true : undefined}
               {...register("orderPrefix")}
+            />
+          </Field>
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-3">
+          <Field
+            label="Ordering status"
+            htmlFor="ordersPaused"
+            hint="Paused blocks new orders immediately; existing orders are unaffected."
+            error={errors.ordersPaused?.message}
+          >
+            <NativeSelect
+              id="ordersPaused"
+              disabled={!canUpdate}
+              aria-invalid={errors.ordersPaused ? true : undefined}
+              {...register("ordersPaused")}
+            >
+              <option value="open">Open — accepting orders</option>
+              <option value="paused">Paused — blocking new orders</option>
+            </NativeSelect>
+          </Field>
+
+          <Field
+            label="Pause message"
+            htmlFor="ordersPausedMessage"
+            hint="Shown in the cart and checkout while paused. Leave blank for the default message."
+            error={errors.ordersPausedMessage?.message}
+            className="md:col-span-2"
+          >
+            <Input
+              id="ordersPausedMessage"
+              maxLength={200}
+              disabled={!canUpdate}
+              placeholder="We are not accepting new orders right now. Please check back soon."
+              aria-invalid={errors.ordersPausedMessage ? true : undefined}
+              {...register("ordersPausedMessage")}
             />
           </Field>
         </div>

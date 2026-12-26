@@ -73,6 +73,8 @@ describe("store settings", () => {
     expect(settings.shippingFee).toBe(60);
     expect(settings.freeShippingThreshold).toBe(5000);
     expect(settings.orderPrefix).toBe("SZ");
+    expect(settings.ordersPaused).toBe(false);
+    expect(settings.ordersPausedMessage).toBe("");
     expect(settings.facebookUrl).toBe("");
     expect(settings.youtubeUrl).toBe("");
     expect(settings.updatedAt).toBeUndefined();
@@ -123,6 +125,8 @@ describe("store settings", () => {
         shippingFee: 120,
         freeShippingThreshold: 2500,
         orderPrefix: "ZOO",
+        ordersPaused: true,
+        ordersPausedMessage: "Back after Eid",
         facebookUrl: "https://facebook.com/zoostore",
         instagramUrl: "https://instagram.com/zoostore",
         twitterUrl: "https://x.com/zoostore",
@@ -134,6 +138,8 @@ describe("store settings", () => {
     expect(updated.shippingFee).toBe(120);
     expect(updated.freeShippingThreshold).toBe(2500);
     expect(updated.orderPrefix).toBe("ZOO");
+    expect(updated.ordersPaused).toBe(true);
+    expect(updated.ordersPausedMessage).toBe("Back after Eid");
     expect(updated.facebookUrl).toBe("https://facebook.com/zoostore");
     expect(updated.instagramUrl).toBe("https://instagram.com/zoostore");
     expect(updated.twitterUrl).toBe("https://x.com/zoostore");
@@ -143,6 +149,8 @@ describe("store settings", () => {
     expect(stored?.shippingFee).toBe(120);
     expect(stored?.freeShippingThreshold).toBe(2500);
     expect(stored?.orderPrefix).toBe("ZOO");
+    expect(stored?.ordersPaused).toBe(true);
+    expect(stored?.ordersPausedMessage).toBe("Back after Eid");
   });
 
   it("allows free delivery with zero shipping values", async () => {
@@ -165,6 +173,8 @@ describe("store settings", () => {
         announcement: "",
         supportEmail: "",
         supportPhone: "",
+        ordersPaused: false,
+        ordersPausedMessage: "",
         facebookUrl: "",
         instagramUrl: "",
         twitterUrl: "",
@@ -176,6 +186,8 @@ describe("store settings", () => {
     expect(updated.announcement).toBe("");
     expect(updated.supportEmail).toBe("");
     expect(updated.supportPhone).toBe("");
+    expect(updated.ordersPaused).toBe(false);
+    expect(updated.ordersPausedMessage).toBe("");
     expect(updated.facebookUrl).toBe("");
     expect(updated.instagramUrl).toBe("");
     expect(updated.twitterUrl).toBe("");
@@ -188,6 +200,8 @@ describe("store settings", () => {
       announcement: "",
       supportEmail: "",
       supportPhone: "",
+      ordersPaused: false,
+      ordersPausedMessage: "",
       facebookUrl: "",
       instagramUrl: "",
       twitterUrl: "",

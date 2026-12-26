@@ -22,6 +22,8 @@ export interface StoreSettingSchemaType {
   shippingFee: number;
   freeShippingThreshold: number;
   orderPrefix: string;
+  ordersPaused: boolean;
+  ordersPausedMessage: string;
   facebookUrl: string;
   instagramUrl: string;
   twitterUrl: string;
@@ -98,6 +100,16 @@ const StoreSettingSchema = new Schema<StoreSettingSchemaType>(
       minlength: 2,
       maxlength: 6,
       default: STORE_SETTINGS_DEFAULTS.orderPrefix,
+    },
+    ordersPaused: {
+      type: Boolean,
+      default: false,
+    },
+    ordersPausedMessage: {
+      type: String,
+      trim: true,
+      maxlength: 200,
+      default: "",
     },
     facebookUrl: {
       type: String,

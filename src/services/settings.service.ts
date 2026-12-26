@@ -25,6 +25,10 @@ export interface StoreSettingsDTO {
   freeShippingThreshold: number;
   /** Prefix for new order numbers, e.g. `SZ` → `SZ-000001`. */
   orderPrefix: string;
+  /** When true, `placeOrder` rejects new checkouts and the cart/checkout show a notice. */
+  ordersPaused: boolean;
+  /** Optional custom message shown while ordering is paused ("" = default copy). */
+  ordersPausedMessage: string;
   facebookUrl: string;
   instagramUrl: string;
   twitterUrl: string;
@@ -43,6 +47,8 @@ const EDITABLE_FIELDS = [
   "shippingFee",
   "freeShippingThreshold",
   "orderPrefix",
+  "ordersPaused",
+  "ordersPausedMessage",
   "facebookUrl",
   "instagramUrl",
   "twitterUrl",
@@ -62,6 +68,8 @@ function toDTO(doc: StoreSettingSchemaType): StoreSettingsDTO {
     freeShippingThreshold:
       doc.freeShippingThreshold ?? STORE_SETTINGS_DEFAULTS.freeShippingThreshold,
     orderPrefix: doc.orderPrefix ?? STORE_SETTINGS_DEFAULTS.orderPrefix,
+    ordersPaused: doc.ordersPaused ?? false,
+    ordersPausedMessage: doc.ordersPausedMessage ?? "",
     facebookUrl: doc.facebookUrl ?? "",
     instagramUrl: doc.instagramUrl ?? "",
     twitterUrl: doc.twitterUrl ?? "",

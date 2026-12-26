@@ -301,6 +301,56 @@ describe("placeOrder", () => {
     }
   });
 
+  it("blocks new orders while ordering is paused and uses the saved message", async () => {
+    await StoreSetting.create({
+      key: "store",
+      ...STORE_SETTINGS_DEFAULTS,
+      ordersPaused: true,
+      ordersPausedMessage: "Back after Eid.",
+    });
+
+    try {
+      const productId = await makeProduct({ stock: 5 });
+      await fillCart([{ product: productId, qty: 2 }]);
+
+      const error = await rejection(placeOrder(actor, orderInput()));
+      expect(error.statusCode).toBe(400);
+      expect(error.message).toBe("Back after Eid.");
+
+      // Nothing was written or reserved: no order, stock untouched, cart intact.
+      expect(await Order.countDocuments()).toBe(0);
+      const product = await Product.findById(productId).lean();
+      expect(product?.stock).toBe(5);
+      const cart = await Cart.findOne({
+        ownerKind: "user",
+        ownerKey: actor.id,
+      }).lean();
+      expect(cart?.items).toHaveLength(1);
+    } finally {
+      await StoreSetting.deleteMany({});
+    }
+  });
+
+  it("uses the default pause message when no custom message is saved", async () => {
+    await StoreSetting.create({
+      key: "store",
+      ...STORE_SETTINGS_DEFAULTS,
+      ordersPaused: true,
+      ordersPausedMessage: "",
+    });
+
+    try {
+      const productId = await makeProduct({ stock: 5 });
+      await fillCart([{ product: productId, qty: 1 }]);
+
+      const error = await rejection(placeOrder(actor, orderInput()));
+      expect(error.statusCode).toBe(400);
+      expect(error.message).toContain("not accepting new orders");
+    } finally {
+      await StoreSetting.deleteMany({});
+    }
+  });
+
   it("decrements stock and bumps soldCount exactly once", async () => {
     const productId = await makeProduct({ stock: 7 });
     await fillCart([{ product: productId, qty: 3 }]);

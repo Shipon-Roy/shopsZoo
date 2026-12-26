@@ -11,6 +11,7 @@ import {
   changePasswordSchema,
   updateProfileSchema,
 } from "@/lib/validations/account.schema";
+import { ActivityLog } from "@/models/ActivityLog";
 import { Cart } from "@/models/Cart";
 import { Category } from "@/models/Category";
 import { Counter } from "@/models/Counter";
@@ -282,6 +283,29 @@ describe("profile", () => {
       ),
     );
     expect(error.statusCode).toBe(404);
+  });
+
+  it("audits staff self-service under the moderators module", async () => {
+    const staffActor: AuthContext = {
+      ...actor,
+      name: "Moderator Tester",
+      email: "moderator@shopszoo.test",
+      role: "moderator",
+    };
+
+    await ActivityLog.deleteMany({ module: "moderators" });
+    await updateProfile(userId, { name: "Staff Renamed" }, staffActor);
+
+    const log = await ActivityLog.findOne({
+      module: "moderators",
+      action: "updated",
+      description: "Updated their own profile",
+    }).lean();
+    expect(log).not.toBeNull();
+    expect(log?.actorRole).toBe("moderator");
+
+    // Restore the fixture name for any later test in this file.
+    await updateProfile(userId, { name: "Account Tester" }, actor);
   });
 });
 

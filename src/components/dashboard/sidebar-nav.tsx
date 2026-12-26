@@ -15,6 +15,7 @@ import {
   Star,
   Tag,
   Truck,
+  User,
   Users,
 } from "lucide-react";
 import Link from "next/link";
@@ -48,6 +49,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/dashboard/notifications", label: "Notifications", module: "notifications", icon: Megaphone },
   { href: "/dashboard/moderators", label: "Moderators", module: "moderators", icon: ShieldCheck },
   { href: "/dashboard/activity-logs", label: "Activity", module: "activity_logs", icon: Settings },
+  { href: "/dashboard/account", label: "My account", module: null, icon: User },
   { href: "/dashboard/settings", label: "Settings", module: "settings", icon: Settings },
 ];
 

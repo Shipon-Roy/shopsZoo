@@ -1,6 +1,8 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 
+import { PasswordCard } from "@/components/account/password-card";
 import { AccessDenied } from "@/components/dashboard/access-denied";
 import { SettingsForm } from "@/components/dashboard/settings-form";
 import {
@@ -19,10 +21,13 @@ export const metadata = { title: "Settings" };
 /**
  * `/dashboard/settings` — store-wide configuration (Settings module).
  *
- * Reading needs `settings:view`; the form is editable only with
+ * Reading needs `settings:view`; the store form is editable only with
  * `settings:update`, and the API enforces the same permission again.
- * Saved values drive the storefront header brand, announcement bar and
- * footer details, so this is real configuration rather than a dead form.
+ * Saved values drive the storefront header brand, announcement bar,
+ * footer details, delivery pricing, order numbers and the ordering
+ * pause state. The "Password" card changes the signed-in user's own
+ * password (session-scoped, so it needs no module permission — every
+ * staff member also has /dashboard/account with profile + password).
  */
 export default function SettingsPage() {
   return (
@@ -48,10 +53,18 @@ async function SettingsContent() {
       <header>
         <h1 className="text-2xl font-bold tracking-tight">Settings</h1>
         <p className="text-sm text-muted-foreground">
-          Storefront details, delivery pricing, order numbering and social links.
+          Storefront details, delivery pricing, order numbering, ordering status
+          and social links.
           {settings.updatedAt
             ? ` Last saved ${new Date(settings.updatedAt).toLocaleString("en-GB")}.`
-            : " Still using the default values."}
+            : " Still using the default values."}{" "}
+          <Link
+            href="/dashboard/account"
+            className="underline underline-offset-4 hover:text-foreground"
+          >
+            My account
+          </Link>{" "}
+          has your own profile and password.
         </p>
       </header>
 
@@ -75,6 +88,8 @@ async function SettingsContent() {
               shippingFee: settings.shippingFee,
               freeShippingThreshold: settings.freeShippingThreshold,
               orderPrefix: settings.orderPrefix,
+              ordersPaused: settings.ordersPaused,
+              ordersPausedMessage: settings.ordersPausedMessage,
               facebookUrl: settings.facebookUrl,
               instagramUrl: settings.instagramUrl,
               twitterUrl: settings.twitterUrl,
@@ -84,6 +99,11 @@ async function SettingsContent() {
           />
         </CardContent>
       </Card>
+
+      <PasswordCard
+        idPrefix="settings-password"
+        description="Change the password for your own signed-in account. You will need your current one, and the new password must differ from it. Other signed-in devices keep their sessions until the cookie expires."
+      />
     </div>
   );
 }

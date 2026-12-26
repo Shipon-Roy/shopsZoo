@@ -34,6 +34,15 @@ import { recordActivity } from "./activity-log.service";
 /** Saved-address cap — keeps the embedded array bounded on the user doc. */
 export const MAX_ADDRESSES = 10;
 
+/**
+ * Audit module for self-service profile/password actions: customer
+ * accounts log under `customers`, staff accounts (who use the same API
+ * from /dashboard/account) under `moderators`.
+ */
+function selfServiceModule(actor: AuthContext): "customers" | "moderators" {
+  return actor.role === "customer" ? "customers" : "moderators";
+}
+
 /* ------------------------------------------------------------------ */
 /* Profile                                                             */
 /* ------------------------------------------------------------------ */
@@ -98,7 +107,7 @@ export async function updateProfile(
     actor: actor.id,
     actorRole: actor.role,
     action: "updated",
-    module: "customers",
+    module: selfServiceModule(actor),
     targetId: user._id.toString(),
     targetModel: "User",
     description: "Updated their own profile",
@@ -145,7 +154,7 @@ export async function changePassword(
     actor: actor.id,
     actorRole: actor.role,
     action: "password_changed",
-    module: "customers",
+    module: selfServiceModule(actor),
     targetId: user._id.toString(),
     targetModel: "User",
     description: "Changed their password",

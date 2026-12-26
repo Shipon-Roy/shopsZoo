@@ -15,12 +15,35 @@ describe("updateSettingsSchema", () => {
       supportPhone: "",
       address: "",
       announcement: "",
+      ordersPausedMessage: "",
       facebookUrl: "",
       instagramUrl: "",
       twitterUrl: "",
       youtubeUrl: "",
     });
     expect(result.success).toBe(true);
+  });
+
+  it("accepts ordering pause settings and trims the message", () => {
+    const result = updateSettingsSchema.safeParse({
+      ordersPaused: true,
+      ordersPausedMessage: "  Back after Eid  ",
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.ordersPaused).toBe(true);
+      expect(result.data.ordersPausedMessage).toBe("Back after Eid");
+    }
+  });
+
+  it("rejects a non-boolean pause flag and an overlong pause message", () => {
+    expect(updateSettingsSchema.safeParse({ ordersPaused: "true" }).success).toBe(
+      false,
+    );
+    expect(
+      updateSettingsSchema.safeParse({ ordersPausedMessage: "x".repeat(201) })
+        .success,
+    ).toBe(false);
   });
 
   it("accepts checkout, order prefix and social settings", () => {
